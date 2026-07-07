@@ -1,0 +1,15 @@
+[Unit]
+Description=FEX Lustre Metadata Sync
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/fex_sync.sh
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

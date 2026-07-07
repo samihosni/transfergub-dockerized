@@ -1,0 +1,86 @@
+
+
+<!DOCTYPE html>
+
+<html lang="en">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <title>Transfer HUB - External Portal</title>
+
+    <link rel="stylesheet" href="style.css">
+
+</head>
+
+<body>
+
+    <div class="container">
+
+        <header>
+
+            <h1>Transfer HUB -External Dashboard</h1>
+
+            <div>
+
+                <span id="user-display" style="margin-right: 1rem; color: var(--text-secondary);"></span>
+
+                <form action="/action/logout" method="POST" style="display:inline;">
+
+                    <button type="submit" class="btn btn-danger">Logout</button>
+
+                </form>
+
+            </div>
+
+        </header>
+
+        <div class="dashboard-grid">
+
+            <div>
+
+                <div class="glass-panel section">
+
+                    <h2>Available Files</h2>
+
+                    <table id="files-table">
+
+                        <thead><tr><th>Name</th><th>Action</th></tr></thead>
+
+                        <tbody></tbody>
+
+                    </table>
+
+                </div>
+
+            </div>
+
+            <div>
+
+                <div class="glass-panel section">
+
+                    <h2>My Requests</h2>
+
+                    <table id="requests-table">
+
+                        <thead><tr><th>File</th><th>Status</th><th>Expires</th><th>Action / Link</th></tr></thead>
+
+                        <tbody></tbody>
+
+                    </table>
+
+                </div>
+
+            </div>
+
+        </div>
+
+    </div>
+
+    <script src="app.js?v=8"></script>
+
+</body>
+
+</html>
+

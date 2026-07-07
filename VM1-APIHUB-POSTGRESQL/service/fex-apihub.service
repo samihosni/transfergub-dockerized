@@ -1,0 +1,30 @@
+[Unit]
+
+Description=File Exchange API Hub
+
+After=network.target
+
+
+
+[Service]
+
+User=fex
+
+Group=fex
+
+WorkingDirectory=/opt/fex
+
+EnvironmentFile=/opt/fex/.env
+
+Environment=PYTHONPATH=/opt/fex
+
+ExecStart=/opt/fex/venv/bin/gunicorn app.main:app -c gunicorn.conf.py
+
+Restart=always
+
+
+
+[Install]
+
+WantedBy=multi-user.target
+
