@@ -47,8 +47,8 @@ JB="$TMP/bouchmel.jar"
 check "$(sso_login "$JB" "$INTERNAL" bouchmel fexdemo)" 303 "bouchmel logs in via internal SSO"
 FB=$(curl -sk -b "$JB" "$INTERNAL/api/files")
 has '"user":"bouchmel@int.oden2.com"' "$FB" "identity is the AD username prefix"
-has '"roles":\["VCC_USER"\]' "$FB" "VCC_USER resolved from token groups/uid/gid (no LDAP call)"
-has 'bouchmel_dir' "$FB" "bouchmel sees own files"
+has '"roles":\["VCC_USER"\]' "$FB" "VCC_USER resolved from the memberOf claim (no LDAP call)"
+has '"files":\[\]' "$FB" "/api/files returns an empty catalog (StarFish pending)"
 
 echo "== 2b. internal SSO (elhosni, ZA researcher) — za-access -> ZA_USER"
 JZ="$TMP/elhosni.jar"
@@ -60,7 +60,6 @@ J3="$TMP/3p.jar"
 check "$(sso_login "$J3" "$EXTERNAL" 3puser fexdemo)" 303 "3puser logs in via external SSO"
 F3=$(curl -sk -b "$J3" "$EXTERNAL/api/files")
 has '"roles":\["3P_USER"\]' "$F3" "3P_USER resolved from the 3p-users group claim"
-has '3puser_dir' "$F3" "3puser sees own files"
 
 echo "== 4. portal boundary + no direct app access"
 check "$(sso_login "$TMP/x1.jar" "$INTERNAL" 3puser fexdemo)" 403 "3P refused on the internal portal"

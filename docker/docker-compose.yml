@@ -13,7 +13,6 @@ networks:
 
 volumes:
   pgdata:
-  mongodata:
   lustre:        # Lustre stand-in, shared at the same absolute path everywhere
   ldapdata:
   ldapconfig:
@@ -39,22 +38,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-
-  mongo:
-    image: mongo:7
-    restart: unless-stopped
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-mongoadmin}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?set in .env}
-    volumes:
-      - mongodata:/data/db
-    networks: [fexnet]
-    healthcheck:
-      test: ["CMD-SHELL", "mongosh -u ${MONGO_USER:-mongoadmin} -p ${MONGO_PASSWORD} --authenticationDatabase admin --quiet --eval 'db.adminCommand({ping:1}).ok' | grep -q 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 15s
 
   # ── IdP: OpenLDAP (directory) + Keycloak (OIDC), Nexus DA stand-in ───────
   openldap:
@@ -136,8 +119,6 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DSN: postgresql://${POSTGRES_USER:-fex_api}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fexdb}
-      MONGO_URL: mongodb://${MONGO_USER:-mongoadmin}:${MONGO_PASSWORD}@mongo:27017/${MONGO_DB:-lustre_metadata}?authSource=admin
-      MONGO_DB: ${MONGO_DB:-lustre_metadata}
       SESSION_SECRET: ${SESSION_SECRET:?set in .env}
       CSRF_SECRET: ${CSRF_SECRET:?set in .env}
       SESSION_MIDDLEWARE_SECRET: ${SESSION_MIDDLEWARE_SECRET:?set in .env}
@@ -159,8 +140,6 @@ services:
     networks: [fexnet, fexauth]
     depends_on:
       postgres:
-        condition: service_healthy
-      mongo:
         condition: service_healthy
       keycloak:
         condition: service_healthy
@@ -255,26 +234,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-
-  # ── Lustre -> Mongo indexer (Sami's fex-sync loop) ───────────────────────
-  fex-sync:
-    build:
-      context: ..
-      dockerfile: docker/fex-sync/Dockerfile
-    restart: unless-stopped
-    environment:
-      MONGO_URL: mongodb://${MONGO_USER:-mongoadmin}:${MONGO_PASSWORD}@mongo:27017/${MONGO_DB:-lustre_metadata}?authSource=admin
-      AD_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
-      LUSTRE_BASE: /mnt/remote_tmp
-      FEX_USERS: ${FEX_USERS:-elhosni,bouchmel,3puser}
-    volumes:
-      - lustre:/mnt/remote_tmp:ro
-    networks: [fexnet]
-    depends_on:
-      mongo:
-        condition: service_healthy
-      lustre-seed:
-        condition: service_completed_successfully
 
   # ── Frontends (nginx: static + reverse proxy) ────────────────────────────
   frontend-internal:

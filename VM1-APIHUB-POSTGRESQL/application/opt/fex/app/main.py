@@ -34,7 +34,7 @@ Endpoints:
 
 
 
-  GET  /api/files              - list user's files from MongoDB
+  GET  /api/files              - list user's files (StarFish — pending)
 
 
 

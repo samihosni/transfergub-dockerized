@@ -42,11 +42,9 @@ PG_DSN_SYNC      = POSTGRES_DSN  # sync (psycopg2) connection string for local_a
 
 
 
-MONGO_URL        = _require_env("MONGO_URL")
 
 
 
-MONGO_DB         = os.getenv("MONGO_DB",         "lustre_metadata")
 
 
 
