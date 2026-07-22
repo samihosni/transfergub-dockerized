@@ -1,86 +1,89 @@
-
-
 <!DOCTYPE html>
-
 <html lang="en">
-
 <head>
-
-    <meta charset="UTF-8">
-
-    <title>Transfer HUB - External Portal</title>
-
-    <link rel="stylesheet" href="style.css">
-
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Transfer Hub — External Portal</title>
+  <link rel="stylesheet" href="style.css?v=11" />
+  <style>
+    .badge-ext { font-size:11px;background:rgba(245,158,11,.15);color:var(--warning);padding:2px 8px;border-radius:20px;margin-left:6px; }
+    .nav-ico { width:18px; text-align:center; display:inline-block; }
+    #toast {
+      position: fixed; bottom: 28px; right: 28px;
+      border: 1px solid var(--border); border-radius: 9px;
+      padding: 12px 20px; font-size: 13px; opacity: 0; pointer-events: none;
+      transition: opacity .3s; max-width: 320px; z-index: 9999;
+      background: var(--surface2); color: var(--text);
+    }
+    #toast.show { opacity: 1; }
+  </style>
 </head>
-
 <body>
 
-    <div class="container">
+  <div class="topbar">
+    <div class="logo">Transfer<span>HUB</span>
+      <span class="badge-ext">External</span>
+    </div>
+    <div class="user-badge">
+      <span>Welcome, <strong id="display-name">…</strong></span>
+      <form action="/action/logout" method="POST" style="margin:0">
+        <button type="submit" class="btn-logout">Logout</button>
+      </form>
+    </div>
+  </div>
 
-        <header>
-
-            <h1>Transfer HUB -External Dashboard</h1>
-
-            <div>
-
-                <span id="user-display" style="margin-right: 1rem; color: var(--text-secondary);"></span>
-
-                <form action="/action/logout" method="POST" style="display:inline;">
-
-                    <button type="submit" class="btn btn-danger">Logout</button>
-
-                </form>
-
-            </div>
-
-        </header>
-
-        <div class="dashboard-grid">
-
-            <div>
-
-                <div class="glass-panel section">
-
-                    <h2>Available Files</h2>
-
-                    <table id="files-table">
-
-                        <thead><tr><th>Name</th><th>Action</th></tr></thead>
-
-                        <tbody></tbody>
-
-                    </table>
-
-                </div>
-
-            </div>
-
-            <div>
-
-                <div class="glass-panel section">
-
-                    <h2>My Requests</h2>
-
-                    <table id="requests-table">
-
-                        <thead><tr><th>File</th><th>Status</th><th>Expires</th><th>Action / Link</th></tr></thead>
-
-                        <tbody></tbody>
-
-                    </table>
-
-                </div>
-
-            </div>
-
-        </div>
-
+  <div class="layout">
+    <div class="sidebar">
+      <nav>
+        <div class="nav-label">Navigation</div>
+        <div class="nav-item active" id="nav-files" data-section="files"><span class="nav-ico">📁</span> My Files</div>
+        <div class="nav-item" id="nav-links" data-section="links"><span class="nav-ico">🔗</span> My Download Links</div>
+        <div class="nav-item" id="nav-requests" data-section="requests"><span class="nav-ico">⏳</span> My Pending Requests</div>
+      </nav>
     </div>
 
-    <script src="app.js?v=8"></script>
+    <div class="main">
 
+      <div class="section active" id="section-files">
+        <div class="section-title">My Files</div>
+        <div class="section-sub">Browse the storage you can access — you only see files your account can read. To obtain a file, submit a Request; an approver grants a download link that appears under My Download Links.</div>
+        <div class="fx-explorer">
+          <div class="fx-toolbar">
+            <button id="fx-up" class="fx-up" title="Up one level" disabled>⬆</button>
+            <div id="fx-breadcrumb" class="fx-breadcrumb"></div>
+          </div>
+          <div id="fx-list" class="fx-list">
+            <div class="fx-empty"><div class="loader"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section" id="section-links">
+        <div class="section-title">My Download Links</div>
+        <div class="section-sub">Your approved requests — download the file or mount the link before it expires.</div>
+        <div class="card">
+          <table id="links-table">
+            <thead><tr><th>File</th><th>Type</th><th>Expires</th><th>Download</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="section" id="section-requests">
+        <div class="section-title">My Pending Requests</div>
+        <div class="section-sub">Requests awaiting an approver's review. Denied requests show the reviewer's note.</div>
+        <div class="card">
+          <table id="pending-table">
+            <thead><tr><th>File</th><th>Status</th><th>Note</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <div id="toast"></div>
+  <script src="app.js?v=2"></script>
 </body>
-
 </html>
-

@@ -14,6 +14,8 @@ networks:
 volumes:
   pgdata:
   lustre:        # Lustre stand-in, shared at the same absolute path everywhere
+  nfshome:       # NetApp /home stand-in (per-user 0700 homes)
+  nfsshared:     # NetApp /shared stand-in (group-gated tree)
   ldapdata:
   ldapconfig:
   kcimport:      # rendered Keycloak realm (config-render -> keycloak)
@@ -137,11 +139,25 @@ services:
       OAUTH_TOKEN_URL: http://keycloak:8080/realms/fex/protocol/openid-connect/token
       OAUTH_JWKS_URL: http://keycloak:8080/realms/fex/protocol/openid-connect/certs
       OAUTH_END_SESSION_URL: http://localhost:${FEX_KEYCLOAK_PORT:-8080}/realms/fex/protocol/openid-connect/logout
-    networks: [fexnet, fexauth]
+      # ── Storage explorer: setuid lister (ACL-enforced) + StarFish catalog ──
+      NFS_LISTER_URL: http://nfs-lister:9002
+      FEX_LISTER_SECRET: ${FEX_LISTER_SECRET:?set FEX_LISTER_SECRET in .env}
+      FEX_NFS_MOUNTS: ${FEX_NFS_MOUNTS:-/home,/shared}
+      FEX_NFS_HOME_MOUNT: ${FEX_NFS_HOME_MOUNT:-/home}
+      FEX_LUSTRE_MOUNTS: ${FEX_LUSTRE_MOUNTS:-/mnt/remote_tmp}
+      FEX_CATALOG_BACKEND: starfish
+      STARFISH_API_URL: http://starfish-mock:8080
+      STARFISH_QUERY_BY: username
+      STARFISH_VOLUMES: ${STARFISH_VOLUMES:-fz21,fz24,fz22b,fz2aw,fz2bw}
+    networks: [fexnet, fexauth, fexinternal]
     depends_on:
       postgres:
         condition: service_healthy
       keycloak:
+        condition: service_healthy
+      nfs-lister:
+        condition: service_healthy
+      starfish-mock:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8444/health', timeout=3)\""]
@@ -287,8 +303,72 @@ services:
     command: sh /seed.sh
     environment:
       LUSTRE_BASE: /mnt/remote_tmp
-      FEX_USERS: ${FEX_USERS:-elhosni,bouchmel,3puser}
     volumes:
       - lustre:/mnt/remote_tmp
       - ./lustre-seed/seed-lustre.sh:/seed.sh:ro
     networks: [fexnet]
+
+  # ── One-shot: seed the NFS NetApp stand-ins (/home per-user, /shared) ─────
+  nfs-seed:
+    build:
+      context: ..
+      dockerfile: docker/nfs-seed/Dockerfile
+    restart: "no"
+    volumes:
+      - nfshome:/home
+      - nfsshared:/shared
+    networks: [fexnet]
+
+  # ── Setuid directory lister: browse/read/write/tar/du AS the accessing user
+  #    so the KERNEL enforces POSIX ACLs. Runs as root; isolated internal plane
+  #    only (never on the browser/data plane). ──────────────────────────────
+  nfs-lister:
+    build:
+      context: ..
+      dockerfile: docker/nfs-lister/Dockerfile
+    restart: unless-stopped
+    environment:
+      LISTER_PORT: "9002"
+      FEX_LISTER_MOUNTS: ${FEX_NFS_MOUNTS:-/home,/shared},${LUSTRE_BASE:-/mnt/remote_tmp}
+      FEX_LISTER_SECRET: ${FEX_LISTER_SECRET:?set FEX_LISTER_SECRET in .env}
+      LISTER_MIN_UID: ${LISTER_MIN_UID:-1000}
+    volumes:
+      - nfshome:/home              # rw: uploads write into the user's home (as the user)
+      - nfsshared:/shared:ro       # shared tree is read-only through the product
+      - lustre:/mnt/remote_tmp:ro  # Lustre browse/read, setuid-enforced
+    networks: [fexinternal]
+    depends_on:
+      nfs-seed:
+        condition: service_completed_successfully
+      lustre-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:9002/healthz',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 8s
+
+  # ── StarFish REST mock: offline dev catalog for internal Lustre *listing*
+  #    (advisory only — the lister is the read/download enforcement point). ──
+  starfish-mock:
+    build:
+      context: ..
+      dockerfile: docker/starfish-mock/Dockerfile
+    restart: unless-stopped
+    environment:
+      MOCK_VOLUME: fz21
+      MOCK_MOUNT: /mnt/remote_tmp
+      STARFISH_VOLUMES: ${STARFISH_VOLUMES:-fz21,fz24,fz22b,fz2aw,fz2bw}
+    volumes:
+      - lustre:/mnt/remote_tmp:ro
+    networks: [fexnet]
+    depends_on:
+      lustre-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 8s

@@ -86,6 +86,29 @@ LOG_LEVEL        = os.getenv("LOG_LEVEL",        "info")
 
 LUSTRE_BASE      = os.getenv("LUSTRE_BASE",      "/mnt/remote_tmp")
 
+# ---------------------------------------------------------------------------
+# Storage explorer — setuid lister (ACL-enforced) + mount config
+# ---------------------------------------------------------------------------
+def _split_paths(raw: str) -> list:
+    return [p.strip().rstrip("/") for p in (raw or "").replace("\n", ",").split(",") if p.strip()]
+
+# Lustre + NFS mounts the explorer surfaces (env-configurable; dev defaults).
+LUSTRE_MOUNTS      = _split_paths(os.getenv("FEX_LUSTRE_MOUNTS", "")) or [LUSTRE_BASE]
+NFS_MOUNTS         = _split_paths(os.getenv("FEX_NFS_MOUNTS", ""))
+# The NFS mount holding per-user 0700 homes (each <mount>/<username>).
+NFS_HOME_MOUNT     = os.getenv("FEX_NFS_HOME_MOUNT", "/home").rstrip("/")
+
+# The privileged setuid lister — serves listings/reads/writes AS the user, so
+# the kernel enforces ACLs. The app NEVER overrides ACLs (DOC-211 HLD Amt-02).
+NFS_LISTER_URL     = os.getenv("NFS_LISTER_URL", "").rstrip("/")
+LISTER_SECRET      = os.getenv("FEX_LISTER_SECRET", "")
+NFS_ENABLED        = bool(NFS_LISTER_URL and LISTER_SECRET)
+
+# Dev remap: the StarFish mock collapses all Lustre volumes onto LUSTRE_BASE;
+# prod leaves this empty and /<volume>/<rel> is already the real mount path.
+LUSTRE_LISTER_ROOT = os.getenv("FEX_LUSTRE_LISTER_ROOT", LUSTRE_BASE).rstrip("/")
+LISTER_MOUNTS      = [os.path.normpath(m) for m in (NFS_MOUNTS + LUSTRE_MOUNTS)]
+
 
 
 # ---------------------------------------------------------------------------

@@ -1,519 +1,187 @@
+// ============================================================================
+// External (3P) portal — sidebar + 3 sections (My Files / Download Links /
+// Pending Requests), styled like the internal portal. 3P users only ever SEE
+// files their account can read (kernel-enforced by the setuid lister) and can
+// never self-serve — every item is REQUESTED and an approver grants a link.
+// ============================================================================
 function getCookie(name) {
-
     const value = `; ${document.cookie}`;
-
     const parts = value.split(`; ${name}=`);
-
     if (parts.length === 2) return parts.pop().split(';').shift();
-
     return "";
-
 }
-
 const csrfToken = getCookie("fex_csrf");
 
+// ── section navigation ──────────────────────────────────────────────────────
+function showSection(sec) {
+    document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+    document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+    document.getElementById('section-' + sec)?.classList.add('active');
+    document.getElementById('nav-' + sec)?.classList.add('active');
+}
+document.addEventListener('click', (e) => {
+    const nav = e.target.closest('.nav-item');
+    if (nav && nav.dataset.section) showSection(nav.dataset.section);
+});
 
+// ── fx-explorer (Request variant) ───────────────────────────────────────────
+let fxVol = '';
+let fxRel = '';
+const STARFISH_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" style="vertical-align:-1px;margin-right:4px"><path fill="#eaa25e" stroke="#c47f3f" stroke-width="1" stroke-linejoin="round" d="M12 2 L14.09 8.26 L20.66 8.26 L15.28 12.14 L17.37 18.4 L12 14.52 L6.63 18.4 L8.72 12.14 L3.34 8.26 L9.91 8.26 Z"/></svg>';
+function fxFmtSize(n) { if (n == null) return '—'; const u = ['B','KB','MB','GB','TB','PB']; let i=0,x=n; while(x>=1024&&i<u.length-1){x/=1024;i++;} return x.toFixed(x>=10||i===0?0:1)+' '+u[i]; }
+function fxFmtDate(s) { if (!s) return '—'; const d = new Date(s); return isNaN(d)?'—':d.toLocaleDateString(); }
 
-let allFiles = [];      // cached full flat file list from /api/files
+async function fxNavigate(vol, rel) {
+    fxVol = vol || ''; fxRel = rel || '';
+    const list = document.getElementById('fx-list'); if (!list) return;
+    list.innerHTML = '<div class="fx-empty"><div class="loader"></div></div>';
+    try {
+        const url = fxVol ? `/api/files?vol=${encodeURIComponent(fxVol)}&path=${encodeURIComponent(fxRel)}` : '/api/files';
+        const res = await fetch(url);
+        if (res.status === 401) { window.location.href = '/login.html'; return; }
+        const data = await res.json();
+        const nameEl = document.getElementById('display-name'); if (nameEl && data.user) nameEl.textContent = data.user;
+        fxRender(data);
+    } catch (err) { console.error('explorer error:', err); list.innerHTML = '<div class="fx-empty" style="color:var(--danger)">Failed to load this folder.</div>'; }
+}
 
-let userRootPath = '';  // e.g. /mnt/remote_tmp/3puser_dir
+function fxRender(data) {
+    const atRoot = !fxVol;
+    const bc = document.getElementById('fx-breadcrumb');
+    let html = `<span class="fx-crumb" data-vol="" data-rel="">🗄️ Volumes</span>`;
+    if (fxVol) {
+        const volLabel = fxVol.startsWith('nfs:') ? (fxVol.slice(4).replace(/^\//,'') || fxVol) : fxVol;
+        html += ` <span class="fx-sep">/</span> <span class="fx-crumb" data-vol="${fxVol}" data-rel="">${volLabel}</span>`;
+        let acc = '';
+        (fxRel ? fxRel.split('/') : []).forEach(c => { acc = acc ? acc + '/' + c : c; html += ` <span class="fx-sep">/</span> <span class="fx-crumb" data-vol="${fxVol}" data-rel="${acc}">${c}</span>`; });
+    }
+    bc.innerHTML = html;
+    bc.querySelectorAll('.fx-crumb').forEach(el => el.addEventListener('click', () => fxNavigate(el.dataset.vol, el.dataset.rel)));
+    const up = document.getElementById('fx-up'); up.disabled = atRoot;
+    up.onclick = () => { if (!fxRel) fxNavigate('', ''); else fxNavigate(fxVol, fxRel.split('/').slice(0, -1).join('/')); };
 
+    const files = (data.files || []).slice().sort((a, b) => { const ad = a.type === 'directory', bd = b.type === 'directory'; if (ad !== bd) return ad ? -1 : 1; return (a.name || '').localeCompare(b.name || ''); });
+    const list = document.getElementById('fx-list');
+    if (!files.length) { list.innerHTML = `<div class="fx-empty">${atRoot ? 'No volumes available.' : 'Nothing here you can access.'}</div>`; return; }
 
+    const rows = files.map((f, i) => {
+        if (atRoot) {
+            const isNfs = f.tier === 'nfs';
+            const tag = isNfs ? `<span class="fx-tag">NetApp NFS</span>` : `<span class="fx-tag">${STARFISH_ICON}Lustre</span>`;
+            return `<tr class="fx-row is-dir" data-i="${i}"><td><span class="fx-name"><span class="fx-icon">🗄️</span>${f.name}${tag}</span></td><td class="fx-muted">${isNfs ? 'NetApp NFS volume' : 'Lustre volume'}</td><td class="fx-muted">—</td><td class="fx-muted">—</td><td></td></tr>`;
+        }
+        const isDir = f.type === 'directory';
+        return `<tr class="fx-row ${isDir ? 'is-dir' : ''}" data-i="${i}"><td><span class="fx-name"><span class="fx-icon">${isDir ? '📁' : '📄'}</span>${f.name}</span></td><td class="fx-muted">${isDir ? 'Folder' : 'File'}</td><td class="fx-muted">${isDir ? '—' : fxFmtSize(f.size)}</td><td class="fx-muted">${fxFmtDate(f.mtime)}</td><td style="text-align:right"><button class="btn btn-sm btn-primary fx-req" data-i="${i}">Request</button></td></tr>`;
+    }).join('');
 
+    list.innerHTML = `<table class="fx-table"><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>${atRoot ? '' : 'Modified'}</th><th style="text-align:right">${atRoot ? '' : 'Action'}</th></tr></thead><tbody>${rows}</tbody></table>`;
+    list.querySelectorAll('.fx-row.is-dir .fx-name').forEach(el => { const f = files[parseInt(el.closest('.fx-row').dataset.i, 10)]; el.addEventListener('click', () => atRoot ? fxNavigate(f.vol, f.rel_path || '') : fxNavigate(fxVol, f.rel_path)); });
+    list.querySelectorAll('.fx-req').forEach(btn => { const f = files[parseInt(btn.dataset.i, 10)]; btn.addEventListener('click', (e) => { e.stopPropagation(); showFolderRequestModal(f.file_path); }); });
+}
+
+// ── dashboard: explorer + the two request-backed sections ───────────────────
 async function loadDashboard() {
-
+    await fxNavigate('', '');
     try {
+        const reqData = await fetch('/api/requests').then(r => r.json()).catch(() => ({ requests: [] }));
+        const reqs = reqData.requests || [];
+        const linksBody = document.querySelector('#links-table tbody');
+        const pendBody  = document.querySelector('#pending-table tbody');
+        linksBody.innerHTML = ''; pendBody.innerHTML = '';
 
-        const fileRes = await fetch('/api/files');
+        const approved = reqs.filter(r => r.status === 'approved' && r.dm_token);
+        const pending  = reqs.filter(r => r.status !== 'approved');
 
-        if (fileRes.status === 401) return window.location.href = '/login.html';
-
-        const fileData = await fileRes.json();
-
-        document.getElementById('user-display').textContent = fileData.user;
-
-
-
-        allFiles = fileData.files;
-
-
-
-        // Determine the user's own root dir from any file path present
-
-        if (allFiles.length) {
-
-            const parts = allFiles[0].file_path.replace(/\/$/, '').split('/');
-
-            userRootPath = parts.slice(0, 4).join('/'); // /mnt/remote_tmp/<user>_dir
-
-        }
-
-
-
-        renderFolderLevel(userRootPath);
-
-
-
-        // ── My Requests ──────────────────────────────────────────────────
-
-        const reqRes = await fetch('/api/requests');
-
-        const reqData = await reqRes.json();
-
-        const reqTbody = document.querySelector('#requests-table tbody');
-
-        reqTbody.innerHTML = '';
-
-        reqData.requests.forEach(r => {
-
+        approved.forEach(r => {
+            const fileBase = (r.file_path || '').split('/').pop();
+            let url, label;
+            if (r.link_type === 'webdav')         { url = `/dav/${r.dm_token}/`;              label = '📂 Browse / Mount'; }
+            else if (r.link_type === 'https-tar') { url = `/dl-archive/${r.dm_token}?fmt=tar`; label = '📦 Download TAR'; }
+            else                                  { url = `/dl/${r.dm_token}`;                label = '⬇ Download'; }
+            const exp = r.expires_at ? new Date(r.expires_at).toLocaleString() : '—';
             const tr = document.createElement('tr');
-
-            const fileBase = r.file_path.split('/').pop();
-
-            let badgeClass = 'badge-pending';
-
-            if (r.status === 'approved') badgeClass = 'badge-active';
-
-            if (r.status === 'denied') badgeClass = 'badge-revoked';
-
-            let actionHtml = r.status === 'pending' ? '<i>Pending review</i>' : (r.review_comment || '');
-
-
-
-            if (r.status === 'approved' && r.dm_token) {
-
-                const isWebdav  = r.link_type === 'webdav';
-
-                const isArchive = r.link_type === 'https-tar';
-
-                let downloadUrl, label;
-
-                if (isWebdav) {
-
-                    downloadUrl = `/dav/${r.dm_token}/`;
-
-                    label = '📂 Browse / Mount';
-
-                } else if (isArchive) {
-
-                    downloadUrl = `/dl-archive/${r.dm_token}?fmt=tar`;
-
-                    label = '📦 Download TAR';
-
-                } else {
-
-                    downloadUrl = `/dl/${r.dm_token}`;
-
-                    label = '⬇ Download';
-
-                }
-
-                actionHtml = `<a href="${downloadUrl}" class="btn btn-success" style="text-decoration:none; display:inline-block;" target="_blank">${label}</a> <br><small>${r.review_comment || ''}</small>`;
-
-            }
-
-
-
-            let expiresText = r.expires_at ? new Date(r.expires_at).toLocaleString() : '-';
-
-            tr.innerHTML = `
-
-                <td>${fileBase}</td>
-
-                <td><span class="badge ${badgeClass}">${r.status}</span></td>
-
-                <td>${expiresText}</td>
-
-                <td>${actionHtml}</td>
-
-            `;
-
-            reqTbody.appendChild(tr);
-
+            tr.innerHTML = `<td>${fileBase}</td><td>${r.link_type}</td><td>${exp}</td><td><a href="${url}" class="btn btn-sm btn-primary" style="text-decoration:none" target="_blank">${label}</a></td>`;
+            linksBody.appendChild(tr);
         });
+        if (!approved.length) linksBody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--muted)">No download links yet.</td></tr>';
 
-
-
-        if (!reqData.requests.length) {
-
-            reqTbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-secondary)">No requests yet</td></tr>';
-
-        }
-
-
-
-    } catch (e) {
-
-        console.error("Failed to load dashboard", e);
-
-    }
-
+        pending.forEach(r => {
+            const fileBase = (r.file_path || '').split('/').pop();
+            const badge = r.status === 'denied' ? 'badge-revoked' : 'badge-pending';
+            const note  = r.status === 'pending' ? '<i>Awaiting review</i>' : (r.review_comment || '—');
+            const tr = document.createElement('tr');
+            tr.innerHTML = `<td>${fileBase}</td><td><span class="badge ${badge}">${r.status}</span></td><td>${note}</td>`;
+            pendBody.appendChild(tr);
+        });
+        if (!pending.length) pendBody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:var(--muted)">No pending requests.</td></tr>';
+    } catch (e) { console.error('loadDashboard', e); }
 }
 
-
-
-// ── Render the file browser at a given folder path (breadcrumb navigation) ──
-
-function renderFolderLevel(currentPath) {
-
-    const wrapper = document.querySelector('#files-table').parentElement;
-
-
-
-    // Direct children of currentPath only
-
-    const children = allFiles.filter(f => {
-
-        const parent = f.file_path.replace(/\/$/, '').split('/').slice(0, -1).join('/');
-
-        return parent === currentPath.replace(/\/$/, '');
-
-    });
-
-
-
-    // Build breadcrumb
-
-    const relPath = currentPath.replace(userRootPath, '').replace(/^\//, '');
-
-    const crumbs = relPath ? relPath.split('/') : [];
-
-    let breadcrumbHtml = `<span class="crumb" data-path="${userRootPath}" style="cursor:pointer;color:var(--accent)">🏠 Home</span>`;
-
-    let acc = userRootPath;
-
-    crumbs.forEach(c => {
-
-        acc += '/' + c;
-
-        breadcrumbHtml += ` / <span class="crumb" data-path="${acc}" style="cursor:pointer;color:var(--accent)">${c}</span>`;
-
-    });
-
-
-
-    let breadcrumbEl = document.getElementById('breadcrumb');
-
-    if (!breadcrumbEl) {
-
-        breadcrumbEl = document.createElement('div');
-
-        breadcrumbEl.id = 'breadcrumb';
-
-        breadcrumbEl.style.cssText = 'margin-bottom:12px;font-size:13px;color:var(--text-secondary)';
-
-        wrapper.insertBefore(breadcrumbEl, wrapper.firstChild.nextSibling);
-
-    }
-
-    breadcrumbEl.innerHTML = breadcrumbHtml;
-
-    breadcrumbEl.querySelectorAll('.crumb').forEach(el => {
-
-        el.addEventListener('click', () => renderFolderLevel(el.dataset.path));
-
-    });
-
-
-
-    const tbody = document.querySelector('#files-table tbody');
-
-    tbody.innerHTML = '';
-
-
-
-    // Sort: folders first, then files, alphabetically
-
-    children.sort((a, b) => {
-
-        const aDir = a.type === 'directory', bDir = b.type === 'directory';
-
-        if (aDir !== bDir) return aDir ? -1 : 1;
-
-        return (a.filename || a.name).localeCompare(b.filename || b.name);
-
-    });
-
-
-
-    children.forEach(f => {
-
-        const isDir    = f.type === 'directory';
-
-        const filePath = f.file_path || f.path;
-
-        const icon     = isDir ? '📁' : '📄';
-
-        const name     = f.filename || f.name;
-
-        const tr = document.createElement('tr');
-
-
-
-        if (isDir) {
-
-            // Folder row: Open button + Request button (separate actions)
-
-            tr.innerHTML = `
-
-                <td style="width: 30%; font-weight: 500; cursor:pointer;" class="folder-open" data-path="${filePath}">${icon} ${name}</td>
-
-                <td style="display:flex; gap:0.5rem; align-items:center;">
-
-                    <button class="btn btn-sm folder-open" data-path="${filePath}">Open</button>
-
-                    <button class="btn btn-sm btn-primary folder-request" data-path="${filePath}">Request Folder</button>
-
-                </td>
-
-            `;
-
-        } else {
-
-            const btnHtml = `
-
-                <form action="/action/request/new" method="POST" style="display:inline-flex; gap: 0.5rem; align-items: center; width: 100%;">
-
-                    <input type="hidden" name="csrf_token" value="${csrfToken}">
-
-                    <input type="hidden" name="file_path" value="${filePath}">
-
-                    <input type="text" name="justification" placeholder="Reason (min 10 chars)" required minlength="10" style="padding:0.3rem; margin:0; flex-grow: 1;">
-
-                    <select name="link_type" style="padding:0.3rem; margin:0; width:auto;"><option value="https">HTTPS</option><option value="webdav">WebDAV</option></select>
-
-                    <input type="number" name="ttl_h" value="24" min="1" max="168" style="padding:0.3rem; width: 60px; margin:0;" title="TTL (hours)">
-
-                    <button type="submit" class="btn btn-primary">Request</button>
-
-                </form>
-
-            `;
-
-            tr.innerHTML = `<td style="width: 30%; font-weight: 500;">${icon} ${name}</td><td>${btnHtml}</td>`;
-
-        }
-
-        tbody.appendChild(tr);
-
-    });
-
-
-
-    if (!children.length) {
-
-        tbody.innerHTML = '<tr><td colspan="2" style="text-align:center;color:var(--text-secondary)">This folder is empty</td></tr>';
-
-    }
-
-
-
-    // Folder navigation
-
-    tbody.querySelectorAll('.folder-open').forEach(el => {
-
-        el.addEventListener('click', () => renderFolderLevel(el.dataset.path));
-
-    });
-
-
-
-    // Folder request — open a small inline prompt for justification/type/ttl
-
-    tbody.querySelectorAll('.folder-request').forEach(el => {
-
-        el.addEventListener('click', () => showFolderRequestModal(el.dataset.path));
-
-    });
-
-
-
-    // File request forms
-
-    tbody.querySelectorAll('form').forEach(form => {
-
-        form.addEventListener('submit', async (e) => {
-
-            e.preventDefault();
-
-            const formData = new FormData(form);
-
-            await submitRequest(formData);
-
-        });
-
-    });
-
-}
-
-
-
+// ── request flow ────────────────────────────────────────────────────────────
 async function submitRequest(formData) {
-
     try {
-
         const res = await fetch('/action/request/new', { method: 'POST', body: formData });
-
         const data = await res.json().catch(() => ({}));
-
-        if (res.ok) {
-
-            showToast('✅ Request submitted — awaiting VCC approval');
-
-            loadDashboard();
-
-        } else {
-
-            showToast('❌ ' + (data.detail || 'Failed to submit request'), 'error');
-
-        }
-
-    } catch (err) {
-
-        showToast('❌ Network error', 'error');
-
-    }
-
+        if (res.ok) { showToast('✅ Request submitted — awaiting approval'); loadDashboard(); }
+        else { showToast('❌ ' + (data.detail || 'Failed to submit request'), 'error'); }
+    } catch (err) { showToast('❌ Network error', 'error'); }
 }
 
-
-
-function showFolderRequestModal(folderPath) {
-
+function showFolderRequestModal(targetPath) {
     const modal = document.createElement('div');
-
     modal.className = 'modal-overlay';
-
-    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:9999';
-
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999';
     modal.innerHTML = `
-
-        <div class="glass-panel" style="max-width:420px;width:90%;padding:24px;border-radius:12px;">
-
-            <h3 style="margin-top:0">📦 Request Folder Access</h3>
-
-            <p style="font-size:13px;color:var(--text-secondary);word-break:break-all">${folderPath}</p>
-
+        <div class="card" style="max-width:440px;width:90%;padding:24px">
+            <h3 style="margin-top:0">📦 Request access</h3>
+            <p style="font-size:12px;color:var(--muted);word-break:break-all">${targetPath}</p>
             <div style="margin-bottom:12px">
-
                 <label style="font-size:12px;display:block;margin-bottom:4px">Access type</label>
-
-                <select id="folder-req-type" style="width:100%;padding:0.4rem;">
-
-                    <option value="https-tar">TAR (zero-copy download)</option>
-
-                    <option value="webdav">WebDAV (browse/mount)</option>
-
+                <select id="req-type" style="width:100%;padding:.45rem">
+                    <option value="https">HTTPS (download)</option>
+                    <option value="https-tar">TAR (folder archive)</option>
+                    <option value="webdav">WebDAV (browse / mount)</option>
                 </select>
-
             </div>
-
             <div style="margin-bottom:12px">
-
                 <label style="font-size:12px;display:block;margin-bottom:4px">Justification (min 10 chars)</label>
-
-                <input id="folder-req-just" type="text" style="width:100%;padding:0.4rem;" minlength="10" required>
-
+                <input id="req-just" type="text" style="width:100%;padding:.45rem" minlength="10" required>
             </div>
-
             <div style="margin-bottom:16px">
-
                 <label style="font-size:12px;display:block;margin-bottom:4px">TTL (hours)</label>
-
-                <input id="folder-req-ttl" type="number" value="24" min="1" max="168" style="width:100%;padding:0.4rem;">
-
+                <input id="req-ttl" type="number" value="24" min="1" max="168" style="width:100%;padding:.45rem">
             </div>
-
-            <div style="display:flex;gap:0.5rem;justify-content:flex-end">
-
-                <button class="btn" id="folder-req-cancel">Cancel</button>
-
-                <button class="btn btn-primary" id="folder-req-submit">Submit Request</button>
-
+            <div style="display:flex;gap:.5rem;justify-content:flex-end">
+                <button class="btn btn-sm btn-secondary" id="req-cancel">Cancel</button>
+                <button class="btn btn-sm btn-primary" id="req-submit">Submit Request</button>
             </div>
-
-        </div>
-
-    `;
-
+        </div>`;
     document.body.appendChild(modal);
-
-    modal.querySelector('#folder-req-cancel').onclick = () => modal.remove();
-
-    modal.querySelector('#folder-req-submit').onclick = async () => {
-
-        const justification = modal.querySelector('#folder-req-just').value;
-
-        if (justification.length < 10) {
-
-            showToast('❌ Justification must be at least 10 characters', 'error');
-
-            return;
-
-        }
-
+    const close = () => modal.remove();
+    modal.querySelector('#req-cancel').onclick = close;
+    modal.addEventListener('click', ev => { if (ev.target === modal) close(); });
+    modal.querySelector('#req-submit').onclick = async () => {
+        const just = modal.querySelector('#req-just').value;
+        if (just.length < 10) { showToast('❌ Justification must be at least 10 characters', 'error'); return; }
         const fd = new FormData();
-
         fd.append('csrf_token', csrfToken);
-
-        fd.append('file_path', folderPath);
-
-        fd.append('link_type', modal.querySelector('#folder-req-type').value);
-
-        fd.append('justification', justification);
-
-        fd.append('ttl_h', modal.querySelector('#folder-req-ttl').value);
-
-        modal.remove();
-
+        fd.append('file_path', targetPath);
+        fd.append('link_type', modal.querySelector('#req-type').value);
+        fd.append('justification', just);
+        fd.append('ttl_h', modal.querySelector('#req-ttl').value);
+        close();
         await submitRequest(fd);
-
     };
-
 }
-
-
 
 function showToast(msg, type = 'success') {
-
     let toast = document.getElementById('toast');
-
-    if (!toast) {
-
-        toast = document.createElement('div');
-
-        toast.id = 'toast';
-
-        toast.style.cssText = `
-
-            position: fixed; bottom: 28px; right: 28px;
-
-            border: 1px solid; border-radius: 9px; padding: 12px 20px;
-
-            font-size: 13px; opacity: 0; pointer-events: none;
-
-            transition: opacity .3s; max-width: 320px; z-index: 9999;
-
-            background: rgba(255,255,255,.95);
-
-        `;
-
-        document.body.appendChild(toast);
-
-    }
-
+    if (!toast) { toast = document.createElement('div'); toast.id = 'toast'; document.body.appendChild(toast); }
     toast.textContent = msg;
-
     toast.style.borderColor = type === 'success' ? '#22c55e' : '#ef4444';
-
     toast.style.color       = type === 'success' ? '#22c55e' : '#ef4444';
-
-    toast.style.opacity = '1';
-
-    setTimeout(() => { toast.style.opacity = '0'; }, 3000);
-
+    toast.classList.add('show'); toast.style.opacity = '1';
+    setTimeout(() => { toast.classList.remove('show'); toast.style.opacity = '0'; }, 3000);
 }
-
-
 
 document.addEventListener('DOMContentLoaded', loadDashboard);

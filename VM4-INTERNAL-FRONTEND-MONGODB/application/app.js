@@ -1305,3 +1305,183 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
 });
+
+
+// ============================================================================
+// fx-explorer — mount-rooted file explorer (setuid-lister / StarFish backed)
+// ============================================================================
+let fxVol = '';
+let fxRel = '';
+let fxCanUpload = false;
+const FX_FILE_WARN_BYTES = 5 * 1024 ** 3;    // warn on files > 5 GiB
+const FX_HUGE_BYTES      = 20 * 1024 ** 3;   // red warning > 20 GiB
+const STARFISH_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" style="vertical-align:-1px;margin-right:4px"><path fill="#eaa25e" stroke="#c47f3f" stroke-width="1" stroke-linejoin="round" d="M12 2 L14.09 8.26 L20.66 8.26 L15.28 12.14 L17.37 18.4 L12 14.52 L6.63 18.4 L8.72 12.14 L3.34 8.26 L9.91 8.26 Z"/></svg>';
+
+function fxFmtSize(n) {
+    if (n == null) return '—';
+    const u = ['B','KB','MB','GB','TB','PB']; let i = 0, x = n;
+    while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
+    return x.toFixed(x >= 10 || i === 0 ? 0 : 1) + ' ' + u[i];
+}
+function fxFmtDate(s) { if (!s) return '—'; const d = new Date(s); return isNaN(d) ? '—' : d.toLocaleDateString(); }
+function fxFmtBytes(n) {
+    if (n == null) return 'an unknown size';
+    const u = ['B','KB','MB','GB','TB','PB']; let i = 0, x = n;
+    while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
+    return x.toFixed(x >= 10 || i === 0 ? 0 : 1) + ' ' + u[i];
+}
+
+async function fxNavigate(vol, rel) {
+    fxVol = vol || ''; fxRel = rel || '';
+    const list = document.getElementById('fx-list');
+    if (!list) return;
+    list.innerHTML = '<div class="fx-empty"><div class="loader"></div></div>';
+    try {
+        const url = fxVol ? `/api/files?vol=${encodeURIComponent(fxVol)}&path=${encodeURIComponent(fxRel)}` : '/api/files';
+        const res = await fetch(url);
+        if (res.status === 401) { window.location.href = '/action/login'; return; }
+        const data = await res.json();
+        if (typeof data.can_upload === 'boolean') fxCanUpload = data.can_upload;
+        fxRender(data);
+    } catch (err) {
+        console.error('explorer error:', err);
+        list.innerHTML = '<div class="fx-empty" style="color:var(--danger)">Failed to load this folder.</div>';
+    }
+}
+
+function fxRender(data) {
+    const atRoot = !fxVol;
+    const bc = document.getElementById('fx-breadcrumb');
+    let html = `<span class="fx-crumb" data-vol="" data-rel="">🗄️ Volumes</span>`;
+    if (fxVol) {
+        const volLabel = fxVol.startsWith('nfs:') ? (fxVol.slice(4).replace(/^\//,'') || fxVol) : fxVol;
+        html += ` <span class="fx-sep">/</span> <span class="fx-crumb" data-vol="${fxVol}" data-rel="">${volLabel}</span>`;
+        let acc = '';
+        (fxRel ? fxRel.split('/') : []).forEach(c => {
+            acc = acc ? acc + '/' + c : c;
+            html += ` <span class="fx-sep">/</span> <span class="fx-crumb" data-vol="${fxVol}" data-rel="${acc}">${c}</span>`;
+        });
+    }
+    bc.innerHTML = html;
+    bc.querySelectorAll('.fx-crumb').forEach(el => el.addEventListener('click', () => fxNavigate(el.dataset.vol, el.dataset.rel)));
+
+    const up = document.getElementById('fx-up');
+    up.disabled = atRoot;
+    up.onclick = () => { if (!fxRel) fxNavigate('', ''); else fxNavigate(fxVol, fxRel.split('/').slice(0, -1).join('/')); };
+
+    const upBtn = document.getElementById('fx-upload');
+    const canUploadHere = fxCanUpload && fxVol.startsWith('nfs:') && !atRoot;
+    upBtn.style.display = canUploadHere ? 'inline-flex' : 'none';
+    if (canUploadHere) {
+        const input = document.getElementById('fx-upload-input');
+        upBtn.onclick = () => input.click();
+        input.onchange = async () => {
+            const f = input.files[0]; if (!f) return;
+            const mount = fxVol.slice(4);
+            const dir = fxRel ? mount + '/' + fxRel : mount;
+            const fd = new FormData();
+            fd.append('dir_path', dir); fd.append('csrf_token', csrfToken); fd.append('file', f);
+            upBtn.textContent = '⬆ Uploading…'; upBtn.disabled = true;
+            try {
+                const r = await fetch('/action/upload/nfs', { method: 'POST', body: fd });
+                if (r.ok) fxNavigate(fxVol, fxRel);
+                else { const e = await r.json().catch(() => ({})); alert('Upload failed: ' + (e.error || e.detail || r.status)); }
+            } finally { input.value = ''; upBtn.textContent = '⬆ Upload'; upBtn.disabled = false; }
+        };
+    }
+
+    const files = (data.files || []).slice().sort((a, b) => {
+        const ad = a.type === 'directory', bd = b.type === 'directory';
+        if (ad !== bd) return ad ? -1 : 1;
+        return (a.name || '').localeCompare(b.name || '');
+    });
+    const list = document.getElementById('fx-list');
+    if (!files.length) { list.innerHTML = `<div class="fx-empty">${atRoot ? 'No volumes available.' : 'This folder is empty.'}</div>`; return; }
+
+    const rows = files.map((f, i) => {
+        if (atRoot) {
+            const pending = f.pending === true;
+            const isNfs = f.tier === 'nfs';
+            const icon = pending ? '🔒' : '🗄️';
+            const tag = isNfs ? `<span class="fx-tag">${pending ? 'pending scan' : 'NetApp NFS'}</span>` : `<span class="fx-tag">${STARFISH_ICON}Lustre</span>`;
+            return `<tr class="fx-row ${pending ? 'is-locked' : 'is-dir'}" data-i="${i}">
+                <td><span class="fx-name"><span class="fx-icon">${icon}</span>${f.name}${tag}</span></td>
+                <td class="fx-muted">${isNfs ? 'NetApp NFS volume' : 'Lustre volume'}</td>
+                <td class="fx-muted">—</td><td class="fx-muted fx-mono">${f.file_path}</td><td></td></tr>`;
+        }
+        const isDir = f.type === 'directory';
+        const dl = isDir
+            ? `<button class="btn btn-sm fx-dl fx-dl-folder" data-path="${f.file_path}" data-name="${f.name}">⬇ Download</button>`
+            : (f.size != null && f.size > FX_FILE_WARN_BYTES)
+                ? `<button class="btn btn-sm fx-dl fx-dl-bigfile" data-path="${f.file_path}" data-name="${f.name}" data-size="${f.size}">⬇ Download</button>`
+                : `<a class="btn btn-sm fx-dl" href="/action/download?path=${encodeURIComponent(f.file_path)}" download>⬇ Download</a>`;
+        return `<tr class="fx-row ${isDir ? 'is-dir' : ''}" data-i="${i}">
+            <td><span class="fx-name"><span class="fx-icon">${isDir ? '📁' : '📄'}</span>${f.name}</span></td>
+            <td class="fx-muted">${isDir ? 'Folder' : 'File'}</td>
+            <td class="fx-muted">${isDir ? '—' : fxFmtSize(f.size)}</td>
+            <td class="fx-muted">${fxFmtDate(f.mtime)}</td>
+            <td style="text-align:right;white-space:nowrap">${dl}<button class="btn btn-sm btn-primary fx-link" data-i="${i}" style="margin-left:6px">🔗 Link</button></td></tr>`;
+    }).join('');
+
+    list.innerHTML = `<table class="fx-table"><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>${atRoot ? 'Path' : 'Modified'}</th><th style="text-align:right">${atRoot ? '' : 'Actions'}</th></tr></thead><tbody>${rows}</tbody></table>`;
+
+    list.querySelectorAll('.fx-row.is-dir .fx-name').forEach(el => {
+        const f = files[parseInt(el.closest('.fx-row').dataset.i, 10)];
+        el.addEventListener('click', () => atRoot ? fxNavigate(f.vol, f.rel_path || '') : fxNavigate(fxVol, f.rel_path));
+    });
+    list.querySelectorAll('.fx-link').forEach(btn => {
+        btn.addEventListener('click', (e) => { e.stopPropagation(); const f = files[parseInt(btn.dataset.i, 10)]; openForLink(f.file_path, f.type || 'file'); });
+    });
+}
+
+function downloadWarnModal({ name, sizeInfo, isFolder, url, fname }) {
+    document.querySelectorAll('#dl-warn-modal').forEach(m => m.remove());
+    const huge = sizeInfo && (sizeInfo.capped || (sizeInfo.bytes || 0) > FX_HUGE_BYTES);
+    const sizeText = sizeInfo
+        ? (sizeInfo.capped
+            ? `at least <strong>${fxFmtBytes(sizeInfo.bytes)}</strong> across ${(sizeInfo.files || 0).toLocaleString()}+ files — and still counting, so likely much larger`
+            : `<strong>${fxFmtBytes(sizeInfo.bytes)}</strong>${isFolder ? ` across ${(sizeInfo.files || 0).toLocaleString()} files` : ''}`)
+        : 'an unknown size';
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay'; modal.id = 'dl-warn-modal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999';
+    modal.innerHTML = `<div class="card" style="max-width:480px;width:90%;padding:24px">
+        <h3 style="margin-top:0">${huge ? '🛑' : '⚠️'} Download “${name}”?</h3>
+        <p style="font-size:13px;color:var(--muted)">This ${isFolder ? 'folder archives to a single <code>.tar.gz</code> and is' : 'file is'} ${sizeText}.${huge ? ' <strong style="color:var(--danger)">That is very large</strong> — it may take a long time, saturate the network, and fill your disk.' : ' The download may take a while.'}</p>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px">
+            <button class="btn btn-sm btn-secondary" id="dlw-cancel">Cancel</button>
+            <button class="btn btn-sm ${huge ? 'btn-danger' : 'btn-primary'}" id="dlw-go">⬇ Download anyway</button>
+        </div></div>`;
+    document.body.appendChild(modal);
+    const close = () => modal.remove();
+    modal.querySelector('#dlw-cancel').onclick = close;
+    modal.addEventListener('click', ev => { if (ev.target === modal) close(); });
+    modal.querySelector('#dlw-go').onclick = () => { const a = document.createElement('a'); a.href = url; a.download = fname; document.body.appendChild(a); a.click(); a.remove(); close(); };
+}
+async function warnFolderDownload(path, name) {
+    document.querySelectorAll('#dl-warn-modal').forEach(m => m.remove());
+    const measuring = document.createElement('div');
+    measuring.className = 'modal-overlay'; measuring.id = 'dl-warn-modal';
+    measuring.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999';
+    measuring.innerHTML = `<div class="card" style="max-width:420px;width:90%;padding:28px;text-align:center"><div class="loader"></div><p style="color:var(--muted);font-size:13px;margin:12px 0 0">Measuring “${name}”…</p></div>`;
+    document.body.appendChild(measuring);
+    let sizeInfo = null;
+    try { const r = await fetch('/action/folder-size?path=' + encodeURIComponent(path)); if (r.ok) sizeInfo = await r.json(); } catch (e) {}
+    measuring.remove();
+    downloadWarnModal({ name, sizeInfo, isFolder: true, url: '/action/download-archive?path=' + encodeURIComponent(path), fname: name + '.tar.gz' });
+}
+function warnLargeFile(path, name, size) {
+    downloadWarnModal({ name, sizeInfo: { bytes: size, files: 1, capped: false }, isFolder: false, url: '/action/download?path=' + encodeURIComponent(path), fname: name });
+}
+
+// delegated download actions + load the explorer when My Files is opened
+document.addEventListener('click', (e) => {
+    const dlFolder = e.target.closest('.fx-dl-folder');
+    if (dlFolder) { e.preventDefault(); warnFolderDownload(dlFolder.dataset.path, dlFolder.dataset.name); return; }
+    const dlBig = e.target.closest('.fx-dl-bigfile');
+    if (dlBig) { e.preventDefault(); warnLargeFile(dlBig.dataset.path, dlBig.dataset.name, parseInt(dlBig.dataset.size, 10)); return; }
+    const showBtn = e.target.closest('.btn-show');
+    if (showBtn) { showSection('datasets'); fxNavigate(showBtn.dataset.vol, showBtn.dataset.rel || ''); return; }
+    const navDs = e.target.closest('#nav-datasets');
+    if (navDs) { setTimeout(() => fxNavigate(fxVol || '', fxRel || ''), 0); }
+});
