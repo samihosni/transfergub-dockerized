@@ -1,0 +1,45 @@
+# Internal users only. Third parties are external and live in Keycloak.
+# uidNumber/gidNumber are the SFU/POSIX fields SSSD resolves on the cluster nodes.
+
+dn: uid=bouchmel,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: bouchmel
+cn: Bouchmel
+sn: Bouchmel
+displayName: Bouchmel (VCC approver)
+mail: bouchmel@int.oden2.com
+uidNumber: 23046
+gidNumber: 50000
+homeDirectory: /mnt/remote_tmp/bouchmel_dir
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=pieles,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: pieles
+cn: Pierig Le Saux
+sn: Le Saux
+displayName: Pierig Le Saux (VCC approver)
+mail: pieles@int.oden2.com
+uidNumber: 23048
+gidNumber: 50000
+homeDirectory: /mnt/remote_tmp/pieles_dir
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+# uid 23047 / gid 50001 are invented, like the za-access group.
+dn: uid=elhosni,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: elhosni
+cn: El Hosni
+sn: El Hosni
+displayName: El Hosni (ZA user)
+mail: elhosni@int.oden2.com
+uidNumber: 23047
+gidNumber: 50001
+homeDirectory: /mnt/remote_tmp/elhosni_dir
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@

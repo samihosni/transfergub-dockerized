@@ -978,7 +978,7 @@ a:hover{{text-decoration:underline}}
 
 if __name__ == '__main__':
 
-    server = HTTPServer(('127.0.0.1', 9001), WebDAVHandler)
+    server = HTTPServer((os.getenv('ARCHIVE_BIND_HOST', '127.0.0.1'), 9001), WebDAVHandler)
 
     log.info("WebDAV/Archive streamer listening on 127.0.0.1:9001")
 

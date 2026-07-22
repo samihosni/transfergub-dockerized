@@ -1,0 +1,189 @@
+{
+  "_comment": "Local Keycloak realm standing in for Nexus DA. Re-imported on every start: edit this file, not the admin UI. @-placeholders are substituted by config/render.sh. Internal users are federated from OpenLDAP; the apihub validates the token itself (in-process Authlib) and reads identity/roles from the claims below.",
+
+  "realm": "fex",
+  "enabled": true,
+  "displayName": "FEX (dev)",
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+
+  "groups": [
+    { "name": "3p-users", "path": "/3p-users", "_comment": "External third parties; no LDAP counterpart. Maps to 3P_USER." }
+  ],
+
+  "users": [
+    {
+      "_comment": "External third party: a Keycloak-local account (not in LDAP), member of 3p-users -> 3P_USER.",
+      "username": "3puser",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "3puser@example.com",
+      "firstName": "Third",
+      "lastName": "Party",
+      "credentials": [
+        { "type": "password", "value": "@USER_PASSWORD@", "temporary": false }
+      ],
+      "groups": ["/3p-users"]
+    }
+  ],
+
+  "clients": [
+    {
+      "_comment": "The apihub's own confidential OIDC client (in-process Authlib). standardFlow only; the app does the code exchange and reads preferred_username + groups + uidNumber/gidNumber from the token.",
+      "clientId": "fex-apihub",
+      "name": "FEX apihub (internal SSO)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "bearerOnly": false,
+      "secret": "@CLIENT_SECRET@",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["https://localhost:9443/action/oauth/callback", "https://localhost:9444/action/oauth/callback"],
+      "webOrigins": ["https://localhost:9443", "https://localhost:9444"],
+      "attributes": {
+        "post.logout.redirect.uris": "https://localhost:9443/login.html##https://localhost:9444/login.html"
+      },
+      "defaultClientScopes": ["openid", "profile", "email", "roles", "web-origins"],
+      "protocolMappers": [
+        {
+          "_comment": "Group membership as `memberOf`, matching the real Nexus DA token (which sends full AD DNs). Dev values are bare group names; the app parses both. uid/gid mappers were removed because Nexus DA tokens carry neither.",
+          "name": "memberOf",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "memberOf",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+
+  "components": {
+    "org.keycloak.storage.UserStorageProvider": [
+      {
+        "_comment": "vendor=other: the directory is stock OpenLDAP (inetOrgPerson + posixGroup/memberUid), not AD. Keycloak authenticates internal users against it and imports uid/mail/cn/sn/uidNumber/gidNumber + group membership.",
+        "name": "openldap",
+        "providerId": "ldap",
+        "subType": null,
+        "config": {
+          "enabled": ["true"],
+          "vendor": ["other"],
+          "connectionUrl": ["ldap://openldap:389"],
+          "usersDn": ["ou=users,@BASE_DN@"],
+          "authType": ["simple"],
+          "bindDn": ["cn=readonly,@BASE_DN@"],
+          "bindCredential": ["@LDAP_READONLY_PASSWORD@"],
+          "usernameLDAPAttribute": ["uid"],
+          "rdnLDAPAttribute": ["uid"],
+          "uuidLDAPAttribute": ["entryUUID"],
+          "userObjectClasses": ["inetOrgPerson"],
+          "searchScope": ["1"],
+          "editMode": ["READ_ONLY"],
+          "importEnabled": ["true"],
+          "syncRegistrations": ["false"],
+          "pagination": ["true"],
+          "trustEmail": ["true"],
+          "cachePolicy": ["NO_CACHE"]
+        },
+        "subComponents": {
+          "org.keycloak.storage.ldap.mappers.LDAPStorageMapper": [
+            {
+              "name": "username",
+              "providerId": "user-attribute-ldap-mapper",
+              "config": {
+                "user.model.attribute": ["username"],
+                "ldap.attribute": ["uid"],
+                "read.only": ["true"],
+                "always.read.value.from.ldap": ["false"],
+                "is.mandatory.in.ldap": ["true"]
+              }
+            },
+            {
+              "name": "email",
+              "providerId": "user-attribute-ldap-mapper",
+              "config": {
+                "user.model.attribute": ["email"],
+                "ldap.attribute": ["mail"],
+                "read.only": ["true"],
+                "always.read.value.from.ldap": ["true"],
+                "is.mandatory.in.ldap": ["false"]
+              }
+            },
+            {
+              "name": "first name",
+              "providerId": "user-attribute-ldap-mapper",
+              "config": {
+                "user.model.attribute": ["firstName"],
+                "ldap.attribute": ["cn"],
+                "read.only": ["true"],
+                "always.read.value.from.ldap": ["true"],
+                "is.mandatory.in.ldap": ["true"]
+              }
+            },
+            {
+              "name": "last name",
+              "providerId": "user-attribute-ldap-mapper",
+              "config": {
+                "user.model.attribute": ["lastName"],
+                "ldap.attribute": ["sn"],
+                "read.only": ["true"],
+                "always.read.value.from.ldap": ["true"],
+                "is.mandatory.in.ldap": ["true"]
+              }
+            },
+            {
+              "name": "uidNumber",
+              "providerId": "user-attribute-ldap-mapper",
+              "config": {
+                "user.model.attribute": ["uidNumber"],
+                "ldap.attribute": ["uidNumber"],
+                "read.only": ["true"],
+                "always.read.value.from.ldap": ["true"],
+                "is.mandatory.in.ldap": ["false"]
+              }
+            },
+            {
+              "name": "gidNumber",
+              "providerId": "user-attribute-ldap-mapper",
+              "config": {
+                "user.model.attribute": ["gidNumber"],
+                "ldap.attribute": ["gidNumber"],
+                "read.only": ["true"],
+                "always.read.value.from.ldap": ["true"],
+                "is.mandatory.in.ldap": ["false"]
+              }
+            },
+            {
+              "name": "groups",
+              "providerId": "group-ldap-mapper",
+              "config": {
+                "groups.dn": ["ou=groups,@BASE_DN@"],
+                "group.name.ldap.attribute": ["cn"],
+                "group.object.classes": ["posixGroup"],
+                "membership.ldap.attribute": ["memberUid"],
+                "membership.attribute.type": ["UID"],
+                "membership.user.ldap.attribute": ["uid"],
+                "preserve.group.inheritance": ["false"],
+                "ignore.missing.groups": ["false"],
+                "mode": ["READ_ONLY"],
+                "user.roles.retrieve.strategy": ["LOAD_GROUPS_BY_MEMBER_ATTRIBUTE"],
+                "drop.non.existing.groups.during.sync": ["false"]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

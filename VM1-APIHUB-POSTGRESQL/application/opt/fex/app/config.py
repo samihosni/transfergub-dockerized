@@ -58,7 +58,8 @@ DATAMOVER_BASE   = os.getenv("DATAMOVER_BASE_URL","https://datamover.odendemo.da
 
 
 
-AD_HOST          = os.getenv("AD_HOST",          "ldap://int.oden2.com")
+# AD_DOMAIN is just the identity domain used to form user_id (user@domain).
+# The app makes NO AD/LDAP connection — the directory lives behind the IdP.
 
 
 
@@ -66,7 +67,6 @@ AD_DOMAIN        = os.getenv("AD_DOMAIN",        "int.oden2.com")
 
 
 
-AD_BASE_DN       = os.getenv("AD_BASE_DN",       "DC=int,DC=oden2,DC=com")
 
 
 
@@ -114,9 +114,7 @@ OAUTH_SCOPES         = os.getenv("OAUTH_SCOPES", "openid profile email")
 
 
 
-AD_SERVICE_BIND_DN       = _require_env("AD_SERVICE_BIND_DN")
 
-AD_SERVICE_BIND_PASSWORD = _require_env("AD_SERVICE_BIND_PASSWORD")
 
 
 
@@ -184,6 +182,10 @@ GROUP_ROLE_MAP = {
 
     "hpe-access": "VCC_USER",
 
+    "za-access": "ZA_USER",   # ZA researchers/engineers
+
+    "3p-users":  "3P_USER",   # Keycloak-local external third parties
+
 
 
 }
@@ -204,6 +206,8 @@ PRIMARY_GID_ROLE_MAP = {
 
     50000: "VCC_USER",  # hpe-access
 
+    50001: "ZA_USER",   # za-access
+
 
 
 }
@@ -215,5 +219,7 @@ PRIMARY_GID_ROLE_MAP = {
 UID_ROLE_MAP = {
 
     23046: "VCC_USER",  # bouchmel
+
+    23047: "ZA_USER",   # elhosni
 
 }

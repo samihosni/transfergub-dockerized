@@ -1,0 +1,335 @@
+name: fex
+
+# Local dev stack for the FEX apihub/datamover/frontends, plus a Keycloak +
+# OpenLDAP standing in for Nexus DA. One container per process; app source is
+# COPYd from the VM trees (build context is the repo root). Nothing here is a
+# production topology — see docker/README.md.
+
+networks:
+  fexnet:        # data plane
+  fexinternal:   # header-trusting daemons; reachable only via datamover-nginx
+    internal: true
+  fexauth:       # IdP side (keycloak + openldap); apihub joins it to do OIDC
+
+volumes:
+  pgdata:
+  mongodata:
+  lustre:        # Lustre stand-in, shared at the same absolute path everywhere
+  ldapdata:
+  ldapconfig:
+  kcimport:      # rendered Keycloak realm (config-render -> keycloak)
+
+services:
+
+  # ── Datastores ─────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fex_api}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-fexdb}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    networks: [fexnet]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fex_api} -d ${POSTGRES_DB:-fexdb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-mongoadmin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?set in .env}
+    volumes:
+      - mongodata:/data/db
+    networks: [fexnet]
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh -u ${MONGO_USER:-mongoadmin} -p ${MONGO_PASSWORD} --authenticationDatabase admin --quiet --eval 'db.adminCommand({ping:1}).ok' | grep -q 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ── IdP: OpenLDAP (directory) + Keycloak (OIDC), Nexus DA stand-in ───────
+  openldap:
+    build:
+      context: ..
+      dockerfile: docker/openldap/Dockerfile
+    restart: unless-stopped
+    environment:
+      LDAP_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
+      LDAP_ORG: ${LDAP_ORG:-FEX}
+      LDAP_ADMIN_PASSWORD: ${LDAP_ADMIN_PASSWORD:?set in .env}
+      LDAP_READONLY_PASSWORD: ${LDAP_READONLY_PASSWORD:?set in .env}
+      LDAP_USER_PASSWORD: ${LDAP_USER_PASSWORD:-fexdemo}
+    volumes:
+      - ldapdata:/var/lib/ldap
+      - ldapconfig:/etc/ldap/slapd.d
+    ports:
+      - "127.0.0.1:${FEX_LDAP_PORT:-1389}:389"
+    networks:
+      fexauth:
+        aliases: [openldap]
+    healthcheck:
+      test: ["CMD-SHELL", "ldapsearch -x -H ldap://127.0.0.1:389 -D \"cn=readonly,dc=int,dc=oden2,dc=com\" -w \"$$LDAP_READONLY_PASSWORD\" -b \"dc=int,dc=oden2,dc=com\" -s base dn >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  config-render:
+    image: alpine:3.20
+    restart: "no"
+    command: sh /cfg/render.sh
+    environment:
+      AD_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
+      LDAP_READONLY_PASSWORD: ${LDAP_READONLY_PASSWORD:?set in .env}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:?set in .env}
+      LDAP_USER_PASSWORD: ${LDAP_USER_PASSWORD:-fexdemo}
+    volumes:
+      - ./config:/cfg:ro
+      - ./keycloak:/tmpl/keycloak:ro
+      - kcimport:/out-keycloak
+    networks: [fexauth]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    restart: unless-stopped
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set in .env}
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME: http://localhost:${FEX_KEYCLOAK_PORT:-8080}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - kcimport:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:${FEX_KEYCLOAK_PORT:-8080}:8080"
+    networks:
+      fexauth:
+        aliases: [keycloak]
+    depends_on:
+      openldap:
+        condition: service_healthy
+      config-render:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /realms/fex/.well-known/openid-configuration HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q authorization_endpoint <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+  # ── apihub (FastAPI) + its TLS nginx ─────────────────────────────────────
+  apihub:
+    build:
+      context: ..
+      dockerfile: docker/apihub/Dockerfile
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN: postgresql://${POSTGRES_USER:-fex_api}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fexdb}
+      MONGO_URL: mongodb://${MONGO_USER:-mongoadmin}:${MONGO_PASSWORD}@mongo:27017/${MONGO_DB:-lustre_metadata}?authSource=admin
+      MONGO_DB: ${MONGO_DB:-lustre_metadata}
+      SESSION_SECRET: ${SESSION_SECRET:?set in .env}
+      CSRF_SECRET: ${CSRF_SECRET:?set in .env}
+      SESSION_MIDDLEWARE_SECRET: ${SESSION_MIDDLEWARE_SECRET:?set in .env}
+      AD_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
+      LUSTRE_BASE: /mnt/remote_tmp
+      DATAMOVER_BASE_URL: https://localhost:${FEX_DATAMOVER_PORT:-9445}
+      # In-process OIDC client (manual endpoints: browser hits localhost,
+      # the container hits keycloak: on the backchannel, iss stays localhost).
+      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-fex-apihub}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:?set in .env}
+      OAUTH_SCOPES: "openid profile email"
+      OAUTH_REDIRECT_URI: https://localhost:${FEX_INTERNAL_PORT:-9443}/action/oauth/callback
+      OAUTH_REDIRECT_URI_EXTERNAL: https://localhost:${FEX_EXTERNAL_PORT:-9444}/action/oauth/callback
+      OAUTH_EXPECTED_ISSUER: http://localhost:${FEX_KEYCLOAK_PORT:-8080}/realms/fex
+      OAUTH_AUTHORIZE_URL: http://localhost:${FEX_KEYCLOAK_PORT:-8080}/realms/fex/protocol/openid-connect/auth
+      OAUTH_TOKEN_URL: http://keycloak:8080/realms/fex/protocol/openid-connect/token
+      OAUTH_JWKS_URL: http://keycloak:8080/realms/fex/protocol/openid-connect/certs
+      OAUTH_END_SESSION_URL: http://localhost:${FEX_KEYCLOAK_PORT:-8080}/realms/fex/protocol/openid-connect/logout
+    networks: [fexnet, fexauth]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8444/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  apihub-nginx:
+    build:
+      context: ..
+      dockerfile: docker/apihub-nginx/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/apihub:/etc/nginx/ssl:ro
+    networks:
+      fexnet:
+        aliases: [apihub-nginx, se01fz99fxa003.int.oden2.com]
+    depends_on:
+      apihub:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── datamover: nginx front + the two daemons on the isolated network ─────
+  upload-server:
+    build:
+      context: ..
+      dockerfile: docker/upload-server/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - lustre:/mnt/remote_tmp
+    networks: [fexinternal]
+    depends_on:
+      lustre-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import socket; socket.create_connection(('127.0.0.1',9000), timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  archive-streamer:
+    build:
+      context: ..
+      dockerfile: docker/archive-streamer/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - lustre:/mnt/remote_tmp
+    networks: [fexinternal]
+    depends_on:
+      lustre-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import socket; socket.create_connection(('127.0.0.1',9001), timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  datamover-nginx:
+    build:
+      context: ..
+      dockerfile: docker/datamover-nginx/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/datamover:/etc/nginx/ssl:ro
+      - lustre:/mnt/remote_tmp:ro
+    ports:
+      - "${FEX_DATAMOVER_PORT:-9445}:8443"
+    networks:
+      fexnet:
+        aliases: [datamover-nginx, fex-datamover.int.oden2.com]
+      fexinternal:
+    depends_on:
+      apihub-nginx:
+        condition: service_healthy
+      upload-server:
+        condition: service_healthy
+      archive-streamer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/nginx-health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── Lustre -> Mongo indexer (Sami's fex-sync loop) ───────────────────────
+  fex-sync:
+    build:
+      context: ..
+      dockerfile: docker/fex-sync/Dockerfile
+    restart: unless-stopped
+    environment:
+      MONGO_URL: mongodb://${MONGO_USER:-mongoadmin}:${MONGO_PASSWORD}@mongo:27017/${MONGO_DB:-lustre_metadata}?authSource=admin
+      AD_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
+      LUSTRE_BASE: /mnt/remote_tmp
+      FEX_USERS: ${FEX_USERS:-elhosni,bouchmel,3puser}
+    volumes:
+      - lustre:/mnt/remote_tmp:ro
+    networks: [fexnet]
+    depends_on:
+      mongo:
+        condition: service_healthy
+      lustre-seed:
+        condition: service_completed_successfully
+
+  # ── Frontends (nginx: static + reverse proxy) ────────────────────────────
+  frontend-internal:
+    build:
+      context: ..
+      dockerfile: docker/frontend-internal/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/frontend-internal:/etc/nginx/ssl:ro
+    ports:
+      - "${FEX_INTERNAL_PORT:-9443}:8443"
+    networks: [fexnet]
+    depends_on:
+      apihub-nginx:
+        condition: service_healthy
+      datamover-nginx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/login.html || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend-external:
+    build:
+      context: ..
+      dockerfile: docker/frontend-external/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/frontend-external:/etc/nginx/ssl:ro
+    ports:
+      - "${FEX_EXTERNAL_PORT:-9444}:8443"
+    networks: [fexnet]
+    depends_on:
+      apihub-nginx:
+        condition: service_healthy
+      datamover-nginx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/login.html || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── One-shot: seed the Lustre stand-in ───────────────────────────────────
+  lustre-seed:
+    image: alpine:3.20
+    restart: "no"
+    command: sh /seed.sh
+    environment:
+      LUSTRE_BASE: /mnt/remote_tmp
+      FEX_USERS: ${FEX_USERS:-elhosni,bouchmel,3puser}
+    volumes:
+      - lustre:/mnt/remote_tmp
+      - ./lustre-seed/seed-lustre.sh:/seed.sh:ro
+    networks: [fexnet]
