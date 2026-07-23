@@ -14,6 +14,8 @@ from fastapi.responses import JSONResponse
 
 from app import db
 
+from app import audit
+
 from app.config import DATAMOVER_BASE, LUSTRE_BASE
 
 from app.logging_conf import log
@@ -157,6 +159,13 @@ async def verify_upload(request: Request):
 
 
 
+
+            await audit.record(
+                "upload.verify", category=audit.TRANSFER,
+                actor=row["user_id"], actor_roles=[], source="system",
+                ip=audit.client_ip(request), target=upload_path,
+                target_type="upload", detail={"path": upload_path}, conn=conn,
+            )
 
             log.info("verify_upload_success", path=upload_path)
 
@@ -306,7 +315,7 @@ async def init_upload(
 
 
 
-    async with db.pg_pool.acquire() as conn:
+    async with db.pg_pool.acquire() as conn, conn.transaction():
 
 
 
@@ -348,9 +357,11 @@ async def init_upload(
 
         )
 
-
-
-
+        await audit.record(
+            "upload.init", category=audit.TRANSFER, target=upload_dir,
+            target_type="upload", detail={"file": safe_name},
+            conn=conn, **audit.ctx(request, user),
+        )
 
 
 

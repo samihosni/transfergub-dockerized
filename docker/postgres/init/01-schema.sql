@@ -76,3 +76,45 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
     expires_at   TIMESTAMPTZ NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- audit_events: the immutable, append-only audit trail (DOC-211 v1.0 §3.3/§3.8).
+-- Every auth / transfer / admin action and every denial is recorded here; the
+-- app also mirrors each row to the structlog stream (the SIEM/ArcSight feed).
+-- The service NEVER updates or deletes a row — the triggers below enforce that
+-- even against the app's own DB role.
+CREATE TABLE IF NOT EXISTS audit_events (
+    id          BIGSERIAL   PRIMARY KEY,
+    ts          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    event_type  TEXT        NOT NULL,               -- login | link.create | file.download | ...
+    category    TEXT        NOT NULL,               -- auth | access | transfer | admin
+    outcome     TEXT        NOT NULL,               -- success | denied | error
+    actor       TEXT,                               -- user_id UPN; NULL for pre-auth events
+    actor_roles TEXT[]      NOT NULL DEFAULT '{}',
+    source      TEXT,                               -- internal | external | system
+    ip          TEXT,                               -- real client IP (X-Forwarded-For aware)
+    target      TEXT,                               -- file path / resource identifier
+    target_type TEXT,                               -- file | link | request | upload | session
+    target_id   BIGINT,                             -- links.id / requests.id / ... (not FK-enforced)
+    detail      JSONB       NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS idx_audit_ts         ON audit_events (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_actor      ON audit_events (actor);
+CREATE INDEX IF NOT EXISTS idx_audit_event_type ON audit_events (event_type);
+CREATE INDEX IF NOT EXISTS idx_audit_target     ON audit_events (target_type, target_id);
+
+-- Append-only enforcement: reject any attempt to mutate history.
+CREATE OR REPLACE FUNCTION audit_events_immutable() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'audit_events is append-only (% is not permitted)', TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_audit_events_no_update_delete ON audit_events;
+CREATE TRIGGER trg_audit_events_no_update_delete
+    BEFORE UPDATE OR DELETE ON audit_events
+    FOR EACH ROW EXECUTE FUNCTION audit_events_immutable();
+
+DROP TRIGGER IF EXISTS trg_audit_events_no_truncate ON audit_events;
+CREATE TRIGGER trg_audit_events_no_truncate
+    BEFORE TRUNCATE ON audit_events
+    FOR EACH STATEMENT EXECUTE FUNCTION audit_events_immutable();

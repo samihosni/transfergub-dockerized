@@ -1,0 +1,117 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "graphTooltip": 1,
+  "time": { "from": "now-6h", "to": "now" },
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "version": 2,
+  "title": "FEX Overview",
+  "uid": "fex-overview",
+  "tags": ["fex"],
+  "templating": { "list": [] },
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "Logins",
+      "description": "Successful logins since the apihub last started.",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "green" }, "decimals": 0, "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "instant": true, "expr": "sum(fex_audit_events_total{event_type=\"login\",outcome=\"success\"}) or vector(0)" } ]
+    },
+    {
+      "id": 2, "type": "stat", "title": "Failed logins",
+      "description": "Denied login attempts since the apihub last started.",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "red" }, "decimals": 0, "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "instant": true, "expr": "sum(fex_audit_events_total{event_type=\"login\",outcome=\"denied\"}) or vector(0)" } ]
+    },
+    {
+      "id": 3, "type": "stat", "title": "Downloads",
+      "description": "Successful file/archive/link downloads since the apihub last started.",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "blue" }, "decimals": 0, "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "instant": true, "expr": "sum(fex_audit_events_total{event_type=~\"file.download|file.download_archive|link.download\",outcome=\"success\"}) or vector(0)" } ]
+    },
+    {
+      "id": 4, "type": "stat", "title": "Links created",
+      "description": "Share links minted since the apihub last started.",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "purple" }, "decimals": 0, "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "instant": true, "expr": "sum(fex_audit_events_total{event_type=\"link.create\",outcome=\"success\"}) or vector(0)" } ]
+    },
+    {
+      "id": 5, "type": "stat", "title": "Requests pending",
+      "description": "3P requests created minus reviewed (approved/denied).",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "orange" }, "decimals": 0, "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none" },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "instant": true, "expr": "clamp_min((sum(fex_audit_events_total{event_type=\"request.create\",outcome=\"success\"}) or vector(0)) - (sum(fex_audit_events_total{event_type=~\"request.approve|request.deny\",outcome=\"success\"}) or vector(0)), 0)" } ]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Audit events by category",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 40, "stacking": { "mode": "normal" } }, "decimals": 0, "unit": "short" }, "overrides": [] },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "legendFormat": "{{category}}", "expr": "sum by (category) (increase(fex_audit_events_total[$__rate_interval]))" } ]
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "Logins by outcome",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 40, "stacking": { "mode": "normal" } }, "decimals": 0, "unit": "short" }, "overrides": [] },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "legendFormat": "{{outcome}}", "expr": "sum by (outcome) (increase(fex_audit_events_total{event_type=\"login\"}[$__rate_interval]))" } ]
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "Denials by event",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 40, "stacking": { "mode": "normal" } }, "decimals": 0, "unit": "short" }, "overrides": [] },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "legendFormat": "{{event_type}}", "expr": "sum by (event_type) (increase(fex_audit_events_total{outcome=\"denied\"}[$__rate_interval]))" } ]
+    },
+    {
+      "id": 9, "type": "timeseries", "title": "HTTP request rate by route",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10 }, "unit": "reqps" }, "overrides": [] },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "legendFormat": "{{route}}", "expr": "sum by (route) (rate(fex_http_requests_total{route!=\"/health\"}[$__rate_interval]))" } ]
+    },
+    {
+      "id": 10, "type": "timeseries", "title": "HTTP p95 latency by route",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10 }, "unit": "s" }, "overrides": [] },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+        "legendFormat": "{{route}}", "expr": "histogram_quantile(0.95, sum by (le, route) (rate(fex_http_request_duration_seconds_bucket{route!=\"/health\"}[$__rate_interval])))" } ]
+    },
+    {
+      "id": 11, "type": "timeseries", "title": "3P review latency (p50 / p95)",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10 }, "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+          "legendFormat": "p50", "expr": "histogram_quantile(0.5, sum by (le) (rate(fex_request_review_latency_seconds_bucket[$__rate_interval])))" },
+        { "refId": "B", "datasource": { "type": "prometheus", "uid": "fex-prometheus" },
+          "legendFormat": "p95", "expr": "histogram_quantile(0.95, sum by (le) (rate(fex_request_review_latency_seconds_bucket[$__rate_interval])))" }
+      ]
+    }
+  ]
+}

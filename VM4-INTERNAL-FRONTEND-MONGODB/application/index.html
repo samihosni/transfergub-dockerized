@@ -272,6 +272,22 @@
 
         </div>
 
+        <div class="nav-item" id="nav-activity" data-section="activity" style="display:none;">
+
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+
+            <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" stroke-width="2"/>
+
+            <rect x="9" y="3" width="6" height="4" rx="1" stroke-width="2"/>
+
+            <path d="M8 12h8M8 16h6" stroke-width="2" stroke-linecap="round"/>
+
+          </svg>
+
+          Activity
+
+        </div>
+
       </nav>
 
     </div>
@@ -569,6 +585,62 @@
             <tbody id="requests-body">
 
               <tr><td colspan="5" class="empty"><div class="loader"></div></td></tr>
+
+            </tbody>
+
+          </table>
+
+        </div>
+
+      </div>
+
+
+
+      <!-- Activity (immutable audit trail) -->
+
+      <div class="section" id="section-activity">
+
+        <div class="section-title">Activity</div>
+
+        <div class="section-sub">Immutable audit trail — every auth, transfer and admin action, and every denial.</div>
+
+        <div class="card">
+
+          <div class="card-header" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+
+            <input id="act-actor" placeholder="actor…" style="padding:6px 8px;font-size:13px;">
+
+            <input id="act-target" placeholder="target contains…" style="padding:6px 8px;font-size:13px;">
+
+            <select id="act-category" style="padding:6px 8px;font-size:13px;">
+
+              <option value="">all categories</option><option value="auth">auth</option><option value="access">access</option><option value="transfer">transfer</option><option value="admin">admin</option>
+
+            </select>
+
+            <select id="act-outcome" style="padding:6px 8px;font-size:13px;">
+
+              <option value="">all outcomes</option><option value="success">success</option><option value="denied">denied</option><option value="error">error</option>
+
+            </select>
+
+            <button id="act-refresh" class="btn btn-sm">Refresh</button>
+
+            <a id="act-export" class="btn btn-sm" href="/action/activity/export?format=csv">Export CSV</a>
+
+          </div>
+
+          <table>
+
+            <thead>
+
+              <tr><th>Time (UTC)</th><th>Event</th><th>Outcome</th><th>Actor</th><th>Source</th><th>IP</th><th>Target</th></tr>
+
+            </thead>
+
+            <tbody id="activity-body">
+
+              <tr><td colspan="7" class="empty"><div class="loader"></div></td></tr>
 
             </tbody>
 

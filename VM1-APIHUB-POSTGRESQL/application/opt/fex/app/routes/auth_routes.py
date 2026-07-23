@@ -14,6 +14,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
 from app import db
+from app import audit
 from app.logging_conf import log
 from app.auth.session import read_session, get_source, SESSION_COOKIE, CSRF_COOKIE
 
@@ -47,6 +48,11 @@ async def logout(request: Request):
                 log.warning("logout_db_fail", error=str(e))
     except Exception as e:
         log.error("logout_error", error=str(e))
+
+    await audit.record("logout", category=audit.AUTH,
+                       actor=(user or {}).get("user_id"),
+                       actor_roles=(user or {}).get("roles", []),
+                       source=get_source(request), ip=audit.client_ip(request))
 
     post_logout = _post_logout_url(request)
     if _KC_LOGOUT:

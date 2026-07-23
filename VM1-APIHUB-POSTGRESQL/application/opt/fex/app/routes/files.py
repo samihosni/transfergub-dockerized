@@ -21,6 +21,7 @@ from fastapi import APIRouter, Request, Depends, Form, File, UploadFile, HTTPExc
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.logging_conf import log
+from app import audit
 from app.auth.session import require_session, require_role, verify_csrf
 from app.config import (
     NFS_MOUNTS, NFS_HOME_MOUNT, NFS_ENABLED, NFS_LISTER_URL, LISTER_SECRET,
@@ -131,6 +132,7 @@ async def list_files(request: Request, user: dict = Depends(require_session)):
         "can_generate_links":   not is_3p,
         "can_approve_requests": "VCC_USER" in roles,
         "can_upload":           "VCC_USER" in roles or "ZA_USER" in roles,
+        "can_view_audit":       "VCC_USER" in roles,
     })
 
 
@@ -156,6 +158,13 @@ async def direct_download(request: Request, path: str, user: dict = Depends(requ
         await resp.aclose(); await client.aclose()
         raise HTTPException(status_code=(403 if resp.status_code == 403 else 404), detail="File is not accessible")
 
+    try:  # fail-closed: record the transfer before a single byte streams
+        await audit.record("file.download", category=audit.TRANSFER, target=p,
+                           target_type="file", detail={"path": p}, **audit.ctx(request, user))
+    except Exception:
+        await resp.aclose(); await client.aclose()
+        raise
+
     async def _gen():
         try:
             async for chunk in resp.aiter_bytes():
@@ -180,6 +189,13 @@ async def download_archive(request: Request, path: str, user: dict = Depends(req
     if resp.status_code != 200:
         await resp.aclose(); await client.aclose()
         raise HTTPException(status_code=(403 if resp.status_code == 403 else 404), detail="Folder is not accessible")
+
+    try:  # fail-closed: record the transfer before streaming the archive
+        await audit.record("file.download_archive", category=audit.TRANSFER, target=p,
+                           target_type="file", detail={"path": p}, **audit.ctx(request, user))
+    except Exception:
+        await resp.aclose(); await client.aclose()
+        raise
 
     async def _gen():
         try:
@@ -229,6 +245,9 @@ async def upload_nfs(
     data = await file.read()
     ok, err = await nfs_write(_uname(user), f"{base}/{safe}", data)
     if ok:
+        await audit.record("file.upload", category=audit.TRANSFER, target=f"{base}/{safe}",
+                           target_type="file", detail={"bytes": len(data), "name": safe},
+                           **audit.ctx(request, user))
         log.info("nfs_upload", user=_uname(user), path=f"{base}/{safe}", bytes=len(data))
         return JSONResponse({"status": "success", "name": safe, "bytes": len(data)})
     return JSONResponse({"status": "error", "error": err},
