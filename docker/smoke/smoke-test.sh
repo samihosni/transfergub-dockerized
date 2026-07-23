@@ -48,7 +48,6 @@ check "$(sso_login "$JB" "$INTERNAL" bouchmel fexdemo)" 303 "bouchmel logs in vi
 FB=$(curl -sk -b "$JB" "$INTERNAL/api/files")
 has '"user":"bouchmel@int.oden2.com"' "$FB" "identity is the AD username prefix"
 has '"roles":\["VCC_USER"\]' "$FB" "VCC_USER resolved from the memberOf claim (no LDAP call)"
-has '"files":\[\]' "$FB" "/api/files returns an empty catalog (StarFish pending)"
 
 echo "== 2b. internal SSO (elhosni, ZA researcher) — za-access -> ZA_USER"
 JZ="$TMP/elhosni.jar"
@@ -71,14 +70,14 @@ curl -sk --max-time 3 -o /dev/null "http://localhost:${APP_PORT}/health" 2>/dev/
 echo "== 5. share link create + download (datamover, token-gated)"
 CSRF=$(awk '/fex_csrf/{print $7}' "$JB")
 LINK=$(curl -sk -b "$JB" \
-  --data-urlencode "file_path=/mnt/remote_tmp/bouchmel_dir/welcome.txt" \
+  --data-urlencode "file_path=/mnt/remote_tmp/public/readme.txt" \
   --data-urlencode "link_type=https" \
   --data-urlencode "ttl_h=24" \
   --data-urlencode "csrf_token=$CSRF" \
   "$INTERNAL/action/link/new")
-has '/dl/' "$LINK" "https link created"
+has '/dl/' "$LINK" "https link created (world-readable /public file)"
 DL_URL=$(echo "$LINK" | grep -oE 'https://[^"]*/dl/[^"]*' | head -1)
-has 'Hello from bouchmel' "$(curl -sk "$DL_URL")" "download via datamover returns the file"
+has 'public sample on Lustre' "$(curl -sk "$DL_URL")" "download via datamover returns the file"
 
 echo "== 6. logout ends the Keycloak session (can switch users)"
 JL="$TMP/logout.jar"
@@ -91,6 +90,20 @@ LOGOUT_KC=$(curl -sk -b "$JL" -o /dev/null -w '%{redirect_url}' -X POST "$INTERN
 curl -sk -b "$JL" -c "$JL" -L -o /dev/null "$LOGOUT_KC"
 AUTH2=$(curl -sk -b "$JL" -o /dev/null -w '%{redirect_url}' "$INTERNAL/action/oauth/login")
 check "$(curl -sk -b "$JL" -o /dev/null -w '%{http_code}' "$AUTH2")" 200 "after logout: Keycloak prompts again (session ended -> can switch users)"
+
+echo "== 7. file explorer — setuid lister (ACL-enforced) + StarFish catalog"
+ROOTS=$(curl -sk -b "$JB" "$INTERNAL/api/files")
+has 'fz21' "$ROOTS" "explorer roots include the Lustre volume fz21"
+has '"tier":"nfs"' "$ROOTS" "explorer roots include an NFS NetApp tier"
+HOMEB=$(curl -sk -b "$JB" "$INTERNAL/api/files?vol=nfs:/home&path=bouchmel")
+has 'notes.txt' "$HOMEB" "bouchmel browses his OWN NFS home (via the lister)"
+OTHER=$(curl -sk -b "$JB" "$INTERNAL/api/files?vol=nfs:/home&path=elhosni")
+if echo "$OTHER" | grep -q '"files":\[\]'; then ok "ACL: bouchmel canNOT list elhosni's 0700 home"; else bad "ACL LEAK: elhosni's home listed to bouchmel"; fi
+has 'private notes for bouchmel' "$(curl -sk -b "$JB" "$INTERNAL/action/download?path=/home/bouchmel/notes.txt")" "download own file (setuid, ACL-enforced)"
+check "$(curl -sk -b "$JB" -o /dev/null -w '%{http_code}' "$INTERNAL/action/download?path=/home/elhosni/notes.txt")" 403 "ACL: download of another user's private file -> 403 (no override)"
+has 'bouchmel_dir' "$(curl -sk -b "$JB" "$INTERNAL/api/files?vol=fz21")" "Lustre browse via StarFish lists directories"
+SZ=$(curl -sk -b "$JB" "$INTERNAL/action/folder-size?path=/home/bouchmel/projects")
+has '"bytes"' "$SZ" "folder-size (du) returns a byte count"
 
 echo
 echo "================================"

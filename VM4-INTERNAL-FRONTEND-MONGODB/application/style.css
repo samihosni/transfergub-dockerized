@@ -1200,3 +1200,31 @@ tr:hover td {
 
 }
 
+
+/* ===== fx-explorer (mount-rooted file browser) ===== */
+.fx-explorer { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.fx-toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--surface2); }
+.fx-up { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 6px; width: 30px; height: 30px; cursor: pointer; }
+.fx-up:disabled { opacity: .4; cursor: default; }
+.fx-breadcrumb { flex: 1; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.fx-crumb { cursor: pointer; color: var(--accent); padding: 2px 4px; border-radius: 4px; }
+.fx-crumb:hover { background: var(--surface); }
+.fx-sep { color: var(--muted); }
+.fx-upbtn { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
+.fx-list { max-height: 62vh; overflow-y: auto; }
+.fx-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.fx-table thead th { text-align: left; padding: 8px 14px; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface2); }
+.fx-row td { padding: 9px 14px; border-bottom: 1px solid var(--border); }
+.fx-row:hover { background: var(--surface2); }
+.fx-row.is-dir .fx-name { cursor: pointer; }
+.fx-row.is-dir .fx-name:hover { color: var(--accent); }
+.fx-row.is-locked { opacity: .55; }
+.fx-name { display: inline-flex; align-items: center; }
+.fx-icon { margin-right: 8px; }
+.fx-muted { color: var(--muted); }
+.fx-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.fx-empty { text-align: center; padding: 44px; color: var(--muted); }
+.fx-tag { display: inline-block; font-size: 10px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); margin-left: 8px; }
+.fx-dl { display: inline-block; padding: 5px 10px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); text-decoration: none; cursor: pointer; }
+.fx-dl:hover { border-color: var(--accent); color: var(--accent); }
+.btn-sm { padding: 5px 10px; font-size: 12px; }

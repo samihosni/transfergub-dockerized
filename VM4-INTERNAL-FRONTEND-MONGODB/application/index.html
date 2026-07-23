@@ -350,12 +350,16 @@
 
         <div class="section-title">My Files</div>
 
-        <div class="section-sub">Click a file or folder to create a download link</div>
+        <div class="section-sub">Browse the storage volumes — click a folder to open it; Download or Link a file/folder.</div>
 
-        <div class="dataset-grid" id="dataset-grid">
-
-          <div style="text-align:center;padding:40px;color:var(--muted)"><div class="loader"></div></div>
-
+        <div class="fx-explorer">
+          <div class="fx-toolbar">
+            <button id="fx-up" class="fx-up" title="Up one level" disabled>⬆</button>
+            <div id="fx-breadcrumb" class="fx-breadcrumb"></div>
+            <button id="fx-upload" class="fx-upbtn" title="Upload a file into this folder" style="display:none">⬆ Upload</button>
+            <input id="fx-upload-input" type="file" style="display:none" />
+          </div>
+          <div id="fx-list" class="fx-list"><div class="fx-empty"><div class="loader"></div></div></div>
         </div>
 
       </div>
