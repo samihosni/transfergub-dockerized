@@ -4,6 +4,8 @@ from fastapi import APIRouter, Request, Response, HTTPException
 
 from app import db
 
+from app import audit
+
 from app.logging_conf import log
 
 from app.utils import now_utc
@@ -104,9 +106,14 @@ async def verify_link(request: Request, token: str):
 
 
 
-            await conn.execute("UPDATE links SET usage_count = usage_count + 1 WHERE dm_token=$1", token)
-
-
+            async with conn.transaction():
+                await conn.execute("UPDATE links SET usage_count = usage_count + 1 WHERE dm_token=$1", token)
+                await audit.record(
+                    "link.download", category=audit.TRANSFER,
+                    actor=None, actor_roles=[], source="system",
+                    ip=audit.client_ip(request), target=row["file_path"],
+                    target_type="link", detail={"path": row["file_path"]}, conn=conn,
+                )
 
             log.info("verify_link_success", path=row["file_path"])
 

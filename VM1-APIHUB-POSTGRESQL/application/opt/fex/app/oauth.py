@@ -59,6 +59,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import RedirectResponse
 
 from app.config import AD_DOMAIN
+from app import audit
 from app.auth.roles import resolve_roles_from_claims
 from app.auth.session import (
     create_session_cookie,
@@ -69,6 +70,17 @@ from app.auth.session import (
     SESSION_MAX_AGE,
 )
 from app.logging_conf import log
+
+
+async def _audit_login_denied(request, username, reason):
+    """Best-effort audit of a rejected login (these return a Response rather than
+    raising, so the central 401/403 denial auditor never sees them)."""
+    try:
+        await audit.record("login", category=audit.AUTH, outcome="denied",
+                           actor=username, source=get_source(request),
+                           ip=audit.client_ip(request), detail={"reason": reason})
+    except Exception:
+        pass
 
 router = APIRouter(prefix="/action/oauth", tags=["oauth"])
 
@@ -250,6 +262,7 @@ async def oauth_login_callback(request: Request):
         return Response(status_code=503, content="SSO is temporarily unavailable.")
 
     if user_info is None:
+        await _audit_login_denied(request, username, "no platform role")
         return Response(status_code=403, content="SSO authenticated but no platform role found.")
 
     # Portal boundary: 3P via the external portal, internal users via internal.
@@ -257,12 +270,18 @@ async def oauth_login_callback(request: Request):
     is_3p = "3P_USER" in user_info["roles"]
     if is_3p and source != "external":
         log.warning("oauth_wrong_portal", user=user_info["user_id"], source=source)
+        await _audit_login_denied(request, username, "3P on internal portal")
         return Response(status_code=403, content="3P users must use the external portal.")
     if not is_3p and source == "external":
         log.warning("oauth_wrong_portal", user=user_info["user_id"], source=source)
+        await _audit_login_denied(request, username, "internal on external portal")
         return Response(status_code=403, content="Internal users must use the internal portal.")
 
     user_info["id_token"] = token.get("id_token")   # kept for RP-initiated logout
+    # Fail-closed: an authenticated login is only completed once it is recorded.
+    await audit.record("login", category=audit.AUTH, actor=user_info["user_id"],
+                       actor_roles=user_info["roles"], source=source,
+                       ip=audit.client_ip(request), detail={"email": user_info.get("email")})
     cookie_val = create_session_cookie(user_info)
     csrf_val = create_csrf_token()
     resp = RedirectResponse(url="/index.html", status_code=303)

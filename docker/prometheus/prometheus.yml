@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # The apihub serves aggregated (multiprocess) metrics on its own side port 9100
+  # (see gunicorn.conf.py). Scraped over the fexnet data-plane network by service
+  # name; never through the TLS nginx, and never the app port 8444.
+  - job_name: fex-apihub
+    static_configs:
+      - targets: ["apihub:9100"]

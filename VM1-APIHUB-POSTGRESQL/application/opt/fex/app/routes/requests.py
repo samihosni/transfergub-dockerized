@@ -12,6 +12,10 @@ from fastapi.responses import JSONResponse
 
 from app import db
 
+from app import audit
+
+from app import metrics
+
 from app.config import DATAMOVER_BASE
 
 from app.logging_conf import log
@@ -110,7 +114,7 @@ async def submit_request(
 
 
 
-    async with db.pg_pool.acquire() as conn:
+    async with db.pg_pool.acquire() as conn, conn.transaction():
 
 
 
@@ -156,9 +160,12 @@ async def submit_request(
 
         )
 
-
-
-
+        await audit.record(
+            "request.create", category=audit.ADMIN, target=file_path,
+            target_type="request", target_id=req_id,
+            detail={"link_type": link_type, "ttl_h": ttl_h},
+            conn=conn, **audit.ctx(request, user),
+        )
 
 
 
@@ -368,7 +375,7 @@ async def approve_request(
 
 
 
-    async with db.pg_pool.acquire(timeout=5.0) as conn:
+    async with db.pg_pool.acquire(timeout=5.0) as conn, conn.transaction():
 
 
 
@@ -494,9 +501,22 @@ async def approve_request(
 
         )
 
+        await audit.record(
+            "request.approve", category=audit.ADMIN, target=row["file_path"],
+            target_type="request", target_id=request_id,
+            detail={"link_id": link_id, "link_type": row["link_type"]},
+            conn=conn, **audit.ctx(request, user),
+        )
+        await audit.record(
+            "link.create", category=audit.ADMIN, target=row["file_path"],
+            target_type="link", target_id=link_id,
+            detail={"link_type": row["link_type"], "via": "request.approve",
+                    "request_id": request_id},
+            conn=conn, **audit.ctx(request, user),
+        )
 
-
-
+        metrics.request_review_latency_seconds.observe(
+            (now_utc() - row["created_at"]).total_seconds())
 
 
 
@@ -572,11 +592,11 @@ async def deny_request(
 
 
 
-    async with db.pg_pool.acquire(timeout=5.0) as conn:
+    async with db.pg_pool.acquire(timeout=5.0) as conn, conn.transaction():
 
 
 
-        row = await conn.fetchrow("SELECT status FROM requests WHERE id=$1", request_id)
+        row = await conn.fetchrow("SELECT status, created_at FROM requests WHERE id=$1", request_id)
 
 
 
@@ -630,9 +650,15 @@ async def deny_request(
 
         )
 
+        await audit.record(
+            "request.deny", category=audit.ADMIN, target=None,
+            target_type="request", target_id=request_id,
+            detail={"review_comment": review_comment}, conn=conn,
+            **audit.ctx(request, user),
+        )
 
-
-
+        metrics.request_review_latency_seconds.observe(
+            (now_utc() - row["created_at"]).total_seconds())
 
 
 

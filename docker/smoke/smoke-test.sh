@@ -105,6 +105,35 @@ has 'bouchmel_dir' "$(curl -sk -b "$JB" "$INTERNAL/api/files?vol=fz21")" "Lustre
 SZ=$(curl -sk -b "$JB" "$INTERNAL/action/folder-size?path=/home/bouchmel/projects")
 has '"bytes"' "$SZ" "folder-size (du) returns a byte count"
 
+echo "== 8. immutable audit trail (append-only, VCC-only)"
+# bouchmel (VCC) can read the trail; it captured the earlier actions.
+ACT=$(curl -sk -b "$JB" "$INTERNAL/api/activity?limit=500")
+has '"event_type":"login"'         "$ACT" "audit recorded the SSO login"
+has '"event_type":"link.create"'   "$ACT" "audit recorded the share-link creation"
+has '"event_type":"file.download"' "$ACT" "audit recorded the file download"
+has '"outcome":"denied"'           "$ACT" "audit recorded a denial (e.g. the ACL-blocked download)"
+# 3P must NOT see the audit trail (VCC-only enforcement, not just a hidden tab)
+check "$(curl -sk -b "$J3" -o /dev/null -w '%{http_code}' "$EXTERNAL/api/activity")" 403 "3P denied access to the audit trail"
+# CSV export returns the header row
+has 'event_type' "$(curl -sk -b "$JB" "$INTERNAL/action/activity/export?format=csv")" "audit CSV export works"
+# append-only: the DB trigger rejects UPDATE and DELETE even for the app's role
+PSQL="docker compose exec -T postgres psql -U ${POSTGRES_USER:-fex_api} -d ${POSTGRES_DB:-fexdb} -c"
+has 'append-only' "$($PSQL "UPDATE audit_events SET outcome='x' WHERE id=1" 2>&1)" "audit_events UPDATE rejected (append-only)"
+has 'append-only' "$($PSQL "DELETE FROM audit_events WHERE id=1" 2>&1)" "audit_events DELETE rejected (append-only)"
+
+echo "== 9. observability (Prometheus metrics + Grafana)"
+# apihub serves aggregated metrics on the side port 9100 (plain HTTP, no TLS).
+MET=$(curl -s "http://localhost:${FEX_METRICS_PORT:-9100}/metrics")
+has 'fex_audit_events_total'  "$MET" "apihub exports the audit-derived counter on :9100"
+has 'fex_http_requests_total' "$MET" "apihub exports HTTP request metrics"
+has 'event_type="login"'      "$MET" "audit-derived metric carries event labels (login)"
+# Prometheus has scraped the apihub target
+TGT=$(curl -s "http://localhost:${FEX_PROMETHEUS_PORT:-9090}/api/v1/targets")
+has 'fex-apihub'    "$TGT" "Prometheus knows the fex-apihub job"
+has '"health":"up"' "$TGT" "Prometheus scrape of apihub:9100 is up"
+# Grafana is up (datasource + dashboard auto-provisioned)
+has '"database": *"ok"' "$(curl -s "http://localhost:${FEX_GRAFANA_PORT:-3000}/api/health")" "Grafana is healthy"
+
 echo
 echo "================================"
 echo "  PASS: $PASS   FAIL: $FAIL"

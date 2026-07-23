@@ -14,6 +14,8 @@ from fastapi.responses import JSONResponse
 
 from app import db
 
+from app import audit
+
 from app.config import DATAMOVER_BASE
 
 from app.logging_conf import log
@@ -170,70 +172,26 @@ async def create_link(
 
 
 
-    async with db.pg_pool.acquire() as conn:
-
-
+    async with db.pg_pool.acquire() as conn, conn.transaction():
 
         link_id = await conn.fetchval(
-
-
-
             """
-
-
-
             INSERT INTO links
-
-
-
               (link_type, created_by, created_by_role, file_path, file_path_hash,
-
-
-
                expires_at, dm_token)
-
-
-
             VALUES ($1,$2,$3,$4,$5,$6,$7)
-
-
-
             RETURNING id
-
-
-
             """,
+            link_type, user["user_id"], role,
+            stored_path, file_path_hash(stored_path),
+            expires_at, dm_token,
+        )
 
-
-
-            link_type,
-
-
-
-            user["user_id"],
-
-
-
-            role,
-
-
-
-            stored_path,
-
-
-
-            file_path_hash(stored_path),
-
-
-
-            expires_at,
-
-
-
-            dm_token,
-
-
-
+        await audit.record(
+            "link.create", category=audit.ADMIN, target=file_path,
+            target_type="link", target_id=link_id,
+            detail={"link_type": link_type, "ttl_h": ttl_h},
+            conn=conn, **audit.ctx(request, user),
         )
 
 
@@ -342,30 +300,25 @@ async def create_batch_link(
 
 
 
-    async with db.pg_pool.acquire() as conn:
+    async with db.pg_pool.acquire() as conn, conn.transaction():
 
         link_id = await conn.fetchval(
-
             """
-
             INSERT INTO links
-
               (link_type, created_by, created_by_role, file_path, file_path_hash,
-
                expires_at, dm_token)
-
             VALUES ($1,$2,$3,$4,$5,$6,$7)
-
             RETURNING id
-
             """,
-
             link_type, user["user_id"], role,
-
             stored_path, file_path_hash(stored_path),
-
             expires_at, dm_token,
+        )
 
+        await audit.record(
+            "link.create", category=audit.ADMIN, target_type="link", target_id=link_id,
+            detail={"link_type": link_type, "count": len(file_paths), "ttl_h": ttl_h, "batch": True},
+            conn=conn, **audit.ctx(request, user),
         )
 
 
@@ -454,7 +407,7 @@ async def update_link_ttl(
 
 
 
-    async with db.pg_pool.acquire() as conn:
+    async with db.pg_pool.acquire() as conn, conn.transaction():
 
 
 
@@ -516,9 +469,10 @@ async def update_link_ttl(
 
         )
 
-
-
-
+        await audit.record(
+            "link.ttl", category=audit.ADMIN, target_type="link", target_id=link_id,
+            detail={"new_ttl_h": ttl_h}, conn=conn, **audit.ctx(request, user),
+        )
 
 
 
@@ -570,7 +524,7 @@ async def revoke_link(
 
 
 
-    async with db.pg_pool.acquire() as conn:
+    async with db.pg_pool.acquire() as conn, conn.transaction():
 
 
 
@@ -628,9 +582,10 @@ async def revoke_link(
 
         )
 
-
-
-
+        await audit.record(
+            "link.revoke", category=audit.ADMIN, target_type="link", target_id=link_id,
+            conn=conn, **audit.ctx(request, user),
+        )
 
 
 

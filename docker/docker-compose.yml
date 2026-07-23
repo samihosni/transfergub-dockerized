@@ -10,6 +10,7 @@ networks:
   fexinternal:   # header-trusting daemons; reachable only via datamover-nginx
     internal: true
   fexauth:       # IdP side (keycloak + openldap); apihub joins it to do OIDC
+  fexmetrics:    # observability plane (prometheus <-> grafana); off the data plane
 
 volumes:
   pgdata:
@@ -19,6 +20,8 @@ volumes:
   ldapdata:
   ldapconfig:
   kcimport:      # rendered Keycloak realm (config-render -> keycloak)
+  promdata:      # Prometheus TSDB
+  grafanadata:   # Grafana state
 
 services:
 
@@ -149,6 +152,11 @@ services:
       STARFISH_API_URL: http://starfish-mock:8080
       STARFISH_QUERY_BY: username
       STARFISH_VOLUMES: ${STARFISH_VOLUMES:-fz21,fz24,fz22b,fz2aw,fz2bw}
+      # Prometheus multiprocess dir: the 4 gunicorn workers write here; the master
+      # aggregates and serves metrics on :9100 (see gunicorn.conf.py).
+      PROMETHEUS_MULTIPROC_DIR: /tmp/fex-metrics
+    ports:
+      - "127.0.0.1:${FEX_METRICS_PORT:-9100}:9100"   # metrics side port (host-local debug)
     networks: [fexnet, fexauth, fexinternal]
     depends_on:
       postgres:
@@ -372,3 +380,36 @@ services:
       timeout: 5s
       retries: 5
       start_period: 8s
+
+  # ── Observability: Prometheus (scrapes apihub:9100) + Grafana (dashboards) ──
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "127.0.0.1:${FEX_PROMETHEUS_PORT:-9090}:9090"
+    networks: [fexnet, fexmetrics]   # fexnet so it can reach apihub:9100
+    depends_on:
+      apihub:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${FEX_GRAFANA_PORT:-3000}:3000"
+    networks: [fexmetrics]
+    depends_on:
+      - prometheus

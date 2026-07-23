@@ -90,7 +90,55 @@ function showSection(id) {
 
     document.getElementById('nav-' + id).classList.add('active');
 
+    if (id === 'activity') loadActivity();
+
 }
+
+
+
+// ── Activity (immutable audit trail, VCC-only) ──────────────────────────────
+async function loadActivity() {
+    const body = document.getElementById('activity-body');
+    if (!body) return;
+    const params = new URLSearchParams();
+    const actor    = (document.getElementById('act-actor')    || {}).value || '';
+    const target   = (document.getElementById('act-target')   || {}).value || '';
+    const category = (document.getElementById('act-category') || {}).value || '';
+    const outcome  = (document.getElementById('act-outcome')  || {}).value || '';
+    if (actor.trim())  params.set('actor', actor.trim());
+    if (target.trim()) params.set('target', target.trim());
+    if (category)      params.set('category', category);
+    if (outcome)       params.set('outcome', outcome);
+    params.set('limit', '200');
+    document.getElementById('act-export').href =
+        '/action/activity/export?format=csv&' + params.toString();
+    body.innerHTML = '<tr><td colspan="7" class="empty"><div class="loader"></div></td></tr>';
+    let res;
+    try { res = await fetch('/api/activity?' + params.toString()); }
+    catch (e) { body.innerHTML = '<tr><td colspan="7" class="empty">Failed to load</td></tr>'; return; }
+    if (res.status === 401) { window.location.href = '/login.html'; return; }
+    if (!res.ok) { body.innerHTML = '<tr><td colspan="7" class="empty">Not available</td></tr>'; return; }
+    const data = await res.json();
+    const rows = data.events || [];
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g,
+        c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const col = o => o === 'denied' ? '#c0392b' : (o === 'error' ? '#b9770e' : '#1e8449');
+    const fmtTs = t => esc(String(t || '').replace('T', ' ').replace(/\..*$/, '').replace('Z', ''));
+    body.innerHTML = rows.length ? rows.map(r => `
+        <tr>
+            <td style="font-family:monospace;font-size:12px;white-space:nowrap;">${fmtTs(r.ts)}</td>
+            <td style="font-family:monospace;font-size:12px;">${esc(r.event_type)}</td>
+            <td><span style="color:${col(r.outcome)};font-weight:600;">${esc(r.outcome)}</span></td>
+            <td>${esc(r.actor || '—')}</td>
+            <td>${esc(r.source || '')}</td>
+            <td style="font-family:monospace;font-size:12px;">${esc(r.ip || '')}</td>
+            <td style="font-family:monospace;font-size:12px;word-break:break-all;">${esc(r.target || '')}</td>
+        </tr>`).join('') : '<tr><td colspan="7" class="empty">No activity yet</td></tr>';
+}
+
+document.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'act-refresh') loadActivity();
+});
 
 
 
@@ -509,6 +557,8 @@ async function loadDashboard() {
 
 
         if (fileData.can_upload) document.getElementById('nav-upload').style.display = 'flex';
+
+        if (fileData.can_view_audit) document.getElementById('nav-activity').style.display = 'flex';
 
 
 

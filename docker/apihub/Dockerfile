@@ -13,7 +13,7 @@ RUN mkdir -p /var/log/fex
 
 WORKDIR /opt/fex
 ENV PYTHONPATH=/opt/fex PYTHONUNBUFFERED=1
-EXPOSE 8444
+EXPOSE 8444 9100
 
 # gunicorn.conf.py binds 127.0.0.1:8444 and logs to files; override both so the
 # app listens for other containers and logs to stdout/stderr.
