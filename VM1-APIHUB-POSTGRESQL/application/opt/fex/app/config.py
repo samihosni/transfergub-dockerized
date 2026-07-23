@@ -1,0 +1,219 @@
+import os
+
+
+
+# ---------------------------------------------------------------------------
+
+# Config
+
+# ---------------------------------------------------------------------------
+
+
+
+def _require_env(name: str) -> str:
+
+    """Fail loudly at startup if a security-sensitive setting isn't set,
+
+    instead of silently falling back to a placeholder value that would
+
+    let anyone who's read the source forge sessions / connect to the DB."""
+
+    val = os.getenv(name)
+
+    if not val:
+
+        raise RuntimeError(
+
+            f"Required environment variable {name} is not set. "
+
+            f"Refusing to start with a hardcoded default for a security-sensitive setting."
+
+        )
+
+    return val
+
+
+
+
+
+POSTGRES_DSN     = _require_env("POSTGRES_DSN")
+
+PG_DSN_SYNC      = POSTGRES_DSN  # sync (psycopg2) connection string for local_authenticate
+
+
+
+MONGO_URL        = _require_env("MONGO_URL")
+
+
+
+MONGO_DB         = os.getenv("MONGO_DB",         "lustre_metadata")
+
+
+
+DATAMOVER_URL    = os.getenv("DATAMOVER_URL",    "http://10.202.148.174:9443")
+
+
+
+DATAMOVER_BASE   = os.getenv("DATAMOVER_BASE_URL","https://datamover.odendemo.data")
+
+
+
+AD_HOST          = os.getenv("AD_HOST",          "ldap://int.oden2.com")
+
+
+
+AD_DOMAIN        = os.getenv("AD_DOMAIN",        "int.oden2.com")
+
+
+
+AD_BASE_DN       = os.getenv("AD_BASE_DN",       "DC=int,DC=oden2,DC=com")
+
+
+
+SESSION_SECRET   = _require_env("SESSION_SECRET")
+
+
+
+CSRF_SECRET      = _require_env("CSRF_SECRET")
+
+
+
+SESSION_TTL_H    = int(os.getenv("SESSION_TTL_H","8"))
+
+
+
+LOG_LEVEL        = os.getenv("LOG_LEVEL",        "info")
+
+
+
+LUSTRE_BASE      = os.getenv("LUSTRE_BASE",      "/mnt/remote_tmp")
+
+
+
+# ---------------------------------------------------------------------------
+
+# OAuth / OIDC SSO 
+
+# ---------------------------------------------------------------------------
+
+
+
+OAUTH_CLIENT_ID      = _require_env("OAUTH_CLIENT_ID")
+
+OAUTH_CLIENT_SECRET  = _require_env("OAUTH_CLIENT_SECRET")
+
+OAUTH_REDIRECT_URI   = _require_env("OAUTH_REDIRECT_URI")
+
+
+
+
+
+
+
+OAUTH_SCOPES         = os.getenv("OAUTH_SCOPES", "openid profile email")
+
+
+
+AD_SERVICE_BIND_DN       = _require_env("AD_SERVICE_BIND_DN")
+
+AD_SERVICE_BIND_PASSWORD = _require_env("AD_SERVICE_BIND_PASSWORD")
+
+
+
+# Prefer discovery; only set the three manual endpoints if the provider
+
+# has no .well-known/openid-configuration.
+
+OAUTH_DISCOVERY_URL  = os.getenv("OAUTH_DISCOVERY_URL", "")
+
+OAUTH_AUTHORIZE_URL  = os.getenv("OAUTH_AUTHORIZE_URL", "")
+
+OAUTH_TOKEN_URL      = os.getenv("OAUTH_TOKEN_URL", "")
+
+OAUTH_JWKS_URL       = os.getenv("OAUTH_JWKS_URL", "")
+
+
+
+OAUTH_EXPECTED_ISSUER = _require_env("OAUTH_EXPECTED_ISSUER")
+
+
+
+SESSION_MIDDLEWARE_SECRET = _require_env("SESSION_MIDDLEWARE_SECRET")
+
+
+
+
+
+# Local fallback users — used when LDAP is unavailable or returns no match.
+
+# Generate a hash with:
+
+#   python3 -c "import hashlib,secrets,sys; s=secrets.token_hex(16); h=hashlib.pbkdf2_hmac('sha256',sys.argv[1].encode(),s.encode(),260000).hex(); print(f'sha256${s}${h}')" 'yourpassword'
+
+LOCAL_USERS: dict[str, dict] = {
+
+    "localuser": {
+
+        "password_hash": "sha256$f7c0be89d765070ebba6edf838c74632$b48546b137992d28006eac6e8bdf98b3fd6c96df30ffa170b43491e63510797f",
+
+        "email": "localuser@example.com",
+
+        "display_name": "Local User",
+
+        "roles": ["3P_USER"],
+
+        "uid": 0,
+
+        "gid": 0,
+
+    },
+
+}
+
+
+
+
+
+# AD secondary group CN → Platform Role
+
+
+
+GROUP_ROLE_MAP = {
+
+
+
+    "hpe-access": "VCC_USER",
+
+
+
+}
+
+
+
+
+
+
+
+# Primary GID → Platform Role
+
+
+
+PRIMARY_GID_ROLE_MAP = {
+
+
+
+    50000: "VCC_USER",  # hpe-access
+
+
+
+}
+
+
+
+# Specific UID → Platform Role
+
+UID_ROLE_MAP = {
+
+    23046: "VCC_USER",  # bouchmel
+
+}
