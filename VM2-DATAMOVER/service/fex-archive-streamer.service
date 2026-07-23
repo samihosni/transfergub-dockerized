@@ -1,0 +1,14 @@
+[Unit]
+Description=FEX Archive Streamer
+After=network.target
+
+[Service]
+User=root
+ExecStart=/usr/bin/python3 /opt/archive_streamer/archive_streamer.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
