@@ -1,0 +1,3 @@
+# generated locally, never committed
+.env
+certs/out/

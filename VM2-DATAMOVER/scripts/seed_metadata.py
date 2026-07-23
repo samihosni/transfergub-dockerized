@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 import os, sys, datetime, pymongo
 
-MONGO_URL = "mongodb://mongoadmin:root@10.72.195.200:27017/lustre_metadata?authSource=admin"
-AD_DOMAIN = "int.oden2.com"
-BASE_PATH = "/mnt/remote_tmp"
-USERS     = ["elhosni", "bouchmel", "3puser"]
+MONGO_URL = os.getenv("MONGO_URL", "mongodb://mongoadmin:root@10.72.195.200:27017/lustre_metadata?authSource=admin")
+AD_DOMAIN = os.getenv("AD_DOMAIN", "int.oden2.com")
+BASE_PATH = os.getenv("LUSTRE_BASE", "/mnt/remote_tmp")
+USERS     = os.getenv("FEX_USERS", "elhosni,bouchmel,3puser").split(",")
 
 def seed_user(collection, username):
     upn      = f"{username}@{AD_DOMAIN}"

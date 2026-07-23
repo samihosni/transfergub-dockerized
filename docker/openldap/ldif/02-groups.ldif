@@ -1,0 +1,30 @@
+# Groups → platform roles.
+#
+# posixGroup/memberUid (RFC2307) rather than groupOfNames/memberOf: it is
+# POSIX-native, needs no memberOf overlay, and Keycloak's LDAP group mapper
+# reads this form directly.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# hpe-access is REAL. gid 50000 and the name both match the app as it stands
+# today: GROUP_ROLE_MAP {"hpe-access": "VCC_USER"} and PRIMARY_GID_ROLE_MAP
+# {50000: "VCC_USER"} in VM1-APIHUB-POSTGRESQL/.../main.py.
+# ─────────────────────────────────────────────────────────────────────────────
+
+dn: cn=hpe-access,ou=groups,@BASE_DN@
+objectClass: posixGroup
+cn: hpe-access
+gidNumber: 50000
+description: VCC approvers -> VCC_USER
+memberUid: bouchmel
+memberUid: pieles
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️  za-access — PLACEHOLDER???
+# ─────────────────────────────────────────────────────────────────────────────
+
+dn: cn=za-access,ou=groups,@BASE_DN@
+objectClass: posixGroup
+cn: za-access
+gidNumber: 50001
+description: PLACEHOLDER (name/gid TBD) - intended ZA users -> ZA_USER
+memberUid: elhosni

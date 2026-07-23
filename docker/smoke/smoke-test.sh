@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# End-to-end smoke test for the FEX docker stack (SSO-only login).
+#   cd docker && docker compose up -d --build && ./smoke/smoke-test.sh
+# Exercises: SSO (OIDC) login for both an internal user (LDAP-federated) and a
+# 3P user (Keycloak-local), token-claims-only role resolution, the portal
+# boundary, absence of any password login, file listing, and share-link
+# create + download. curl only; -k because of the self-signed demo CA.
+set -u
+
+INTERNAL="https://localhost:${FEX_INTERNAL_PORT:-9443}"
+EXTERNAL="https://localhost:${FEX_EXTERNAL_PORT:-9444}"
+APP_PORT="${FEX_APP_PORT:-8444}"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+
+PASS=0; FAIL=0
+ok()   { echo "  ✓ $1"; PASS=$((PASS+1)); }
+bad()  { echo "  ✗ $1"; FAIL=$((FAIL+1)); }
+check(){ if [ "$1" = "$2" ]; then ok "$3"; else bad "$3 (got: $1, want: $2)"; fi; }
+has()  { if echo "$2" | grep -q "$1"; then ok "$3"; else bad "$3 (missing: $1)"; fi; }
+no()   { if echo "$2" | grep -q "$1"; then bad "$3 (unexpected: $1)"; else ok "$3"; fi; }
+
+# Full OIDC browser code flow through a given portal. Populates cookie jar $1
+# and echoes the final callback HTTP code (303 = logged in, 403 = wrong portal).
+sso_login() {  # <jar> <portal_base> <user> <pass>
+  local J="$1" PORTAL="$2" U="$3" P="$4" AUTH PAGE ACTION CB
+  rm -f "$J"
+  AUTH=$(curl -sk -c "$J" -o /dev/null -w '%{redirect_url}' "$PORTAL/action/oauth/login")
+  PAGE=$(curl -sk -c "$J" -b "$J" "$AUTH")
+  ACTION=$(echo "$PAGE" | grep -oE 'action="[^"]*authenticate[^"]*"' | head -1 \
+             | sed -e 's/^action="//' -e 's/"$//' -e 's/&amp;/\&/g')
+  CB=$(curl -sk -c "$J" -b "$J" -o /dev/null -w '%{redirect_url}' \
+         --data-urlencode "username=$U" --data-urlencode "password=$P" \
+         --data-urlencode "credentialId=" "$ACTION")
+  curl -sk -c "$J" -b "$J" -o /dev/null -w '%{http_code}' "$CB"
+}
+
+echo "== 1. portals are SSO-only (no password form)"
+IN_HTML=$(curl -sk "$INTERNAL/login.html"); EX_HTML=$(curl -sk "$EXTERNAL/login.html")
+has 'Login with SSO' "$IN_HTML" "internal portal offers SSO"
+has 'Login with SSO' "$EX_HTML" "external portal offers SSO"
+no  'type="password"' "$IN_HTML" "internal portal has no password field"
+no  'type="password"' "$EX_HTML" "external portal has no password field"
+check "$(curl -sk -o /dev/null -w '%{http_code}' -d 'username=x&password=y' "$INTERNAL/action/login")" 404 "password login route removed (404)"
+
+echo "== 2. internal SSO (bouchmel, LDAP-federated) — roles from token claims"
+JB="$TMP/bouchmel.jar"
+check "$(sso_login "$JB" "$INTERNAL" bouchmel fexdemo)" 303 "bouchmel logs in via internal SSO"
+FB=$(curl -sk -b "$JB" "$INTERNAL/api/files")
+has '"user":"bouchmel@int.oden2.com"' "$FB" "identity is the AD username prefix"
+has '"roles":\["VCC_USER"\]' "$FB" "VCC_USER resolved from token groups/uid/gid (no LDAP call)"
+has 'bouchmel_dir' "$FB" "bouchmel sees own files"
+
+echo "== 2b. internal SSO (elhosni, ZA researcher) — za-access -> ZA_USER"
+JZ="$TMP/elhosni.jar"
+check "$(sso_login "$JZ" "$INTERNAL" elhosni fexdemo)" 303 "elhosni logs in via internal SSO"
+has '"roles":\["ZA_USER"\]' "$(curl -sk -b "$JZ" "$INTERNAL/api/files")" "ZA_USER resolved from the za-access group claim"
+
+echo "== 3. external SSO (3puser, Keycloak-local) — group -> 3P_USER"
+J3="$TMP/3p.jar"
+check "$(sso_login "$J3" "$EXTERNAL" 3puser fexdemo)" 303 "3puser logs in via external SSO"
+F3=$(curl -sk -b "$J3" "$EXTERNAL/api/files")
+has '"roles":\["3P_USER"\]' "$F3" "3P_USER resolved from the 3p-users group claim"
+has '3puser_dir' "$F3" "3puser sees own files"
+
+echo "== 4. portal boundary + no direct app access"
+check "$(sso_login "$TMP/x1.jar" "$INTERNAL" 3puser fexdemo)" 403 "3P refused on the internal portal"
+check "$(sso_login "$TMP/x2.jar" "$EXTERNAL" bouchmel fexdemo)" 403 "internal user refused on the external portal"
+curl -sk --max-time 3 -o /dev/null "http://localhost:${APP_PORT}/health" 2>/dev/null \
+  && bad "apihub app port ${APP_PORT} is reachable from host" \
+  || ok "apihub app port not published (no X-Source spoofing)"
+
+echo "== 5. share link create + download (datamover, token-gated)"
+CSRF=$(awk '/fex_csrf/{print $7}' "$JB")
+LINK=$(curl -sk -b "$JB" \
+  --data-urlencode "file_path=/mnt/remote_tmp/bouchmel_dir/welcome.txt" \
+  --data-urlencode "link_type=https" \
+  --data-urlencode "ttl_h=24" \
+  --data-urlencode "csrf_token=$CSRF" \
+  "$INTERNAL/action/link/new")
+has '/dl/' "$LINK" "https link created"
+DL_URL=$(echo "$LINK" | grep -oE 'https://[^"]*/dl/[^"]*' | head -1)
+has 'Hello from bouchmel' "$(curl -sk "$DL_URL")" "download via datamover returns the file"
+
+echo "== 6. logout ends the Keycloak session (can switch users)"
+JL="$TMP/logout.jar"
+sso_login "$JL" "$INTERNAL" bouchmel fexdemo >/dev/null
+AUTH1=$(curl -sk -b "$JL" -o /dev/null -w '%{redirect_url}' "$INTERNAL/action/oauth/login")
+check "$(curl -sk -b "$JL" -o /dev/null -w '%{http_code}' "$AUTH1")" 302 "before logout: Keycloak silently re-auths (SSO session live)"
+# POST logout (app clears its session, 302s to Keycloak's end-session URL), then
+# GET that URL like a browser to actually end the Keycloak SSO session.
+LOGOUT_KC=$(curl -sk -b "$JL" -o /dev/null -w '%{redirect_url}' -X POST "$INTERNAL/action/logout")
+curl -sk -b "$JL" -c "$JL" -L -o /dev/null "$LOGOUT_KC"
+AUTH2=$(curl -sk -b "$JL" -o /dev/null -w '%{redirect_url}' "$INTERNAL/action/oauth/login")
+check "$(curl -sk -b "$JL" -o /dev/null -w '%{http_code}' "$AUTH2")" 200 "after logout: Keycloak prompts again (session ended -> can switch users)"
+
+echo
+echo "================================"
+echo "  PASS: $PASS   FAIL: $FAIL"
+echo "================================"
+[ "$FAIL" -eq 0 ]

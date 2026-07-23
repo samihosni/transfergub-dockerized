@@ -1,0 +1,17 @@
+# @BASE_DN@ and the password hashes are substituted at start by entrypoint.sh.
+
+dn: ou=users,@BASE_DN@
+objectClass: organizationalUnit
+ou: users
+
+dn: ou=groups,@BASE_DN@
+objectClass: organizationalUnit
+ou: groups
+
+# Keycloak binds as this to search the directory.
+dn: cn=readonly,@BASE_DN@
+objectClass: organizationalRole
+objectClass: simpleSecurityObject
+cn: readonly
+description: Service account for directory search (Keycloak federation)
+userPassword: @READONLY_PW_HASH@
