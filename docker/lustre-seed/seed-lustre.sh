@@ -1,8 +1,8 @@
 #!/bin/sh
 # Seeds the Lustre stand-in volume with a per-user directory + sample files.
 # Real Lustre can't be mounted in a container, so /mnt/remote_tmp is a plain
-# named volume shared by the apihub-adjacent services. fex-sync indexes these
-# dirs into Mongo (owner = <user>@AD_DOMAIN); the datamover serves /dl/ off them.
+# named volume shared by the apihub-adjacent services; the datamover serves
+# /dl/ off these dirs. (File browsing/cataloging is StarFish's job — later PR.)
 set -eu
 
 BASE="${LUSTRE_BASE:-/mnt/remote_tmp}"

@@ -1,7 +1,7 @@
 # FEX local docker stack
 
-Runs the whole FEX stack (apihub + datamover + both frontends + Postgres +
-Mongo) on one host, plus a **Keycloak + OpenLDAP** that stand in for Nexus DA
+Runs the whole FEX stack (apihub + datamover + both frontends + Postgres) on
+one host, plus a **Keycloak + OpenLDAP** that stand in for Nexus DA
 so you can exercise the real OIDC login flow locally.
 
 This is a **dev/demo** stack, not a production topology. App source is not
@@ -53,18 +53,18 @@ first visit — accept it for `localhost`.
 
 ## Try it
 
-- **SSO login (internal):** open https://localhost:9443 → **Login with SSO** →
-  sign in as `bouchmel` / `fexdemo`. You land in the portal as `VCC_USER`
-  (role derived from the token's group/uid/gid — check `docker compose logs
-  apihub`, there is no LDAP call). "My Files" lists `bouchmel_dir` (indexed
-  into Mongo by `fex-sync`). Create a share link and download it.
-- **Password login (3P):** open https://localhost:9444 → `3puser` / `fexdemo`
-  (local Postgres). 3P can request access but not self-serve.
+- **Internal SSO:** open https://localhost:9443 → **Login with SSO** → sign in
+  as `bouchmel` / `fexdemo`. You land as `VCC_USER` (role resolved from the
+  token's `memberOf` claim — check `docker compose logs apihub`, there is no
+  LDAP call). "My Files" is empty for now — file listing will come from
+  StarFish in a later PR. Create a share link and download it.
+- **External SSO (3P):** open https://localhost:9444 → **Login with SSO** →
+  `3puser` / `fexdemo`. 3P can request access but not self-serve.
 
 Seeded demo users (password `fexdemo` everywhere): `bouchmel` (VCC_USER),
 `elhosni` (ZA_USER), `3puser` (3P_USER). The internal users live in OpenLDAP
-(so Keycloak can authenticate them) and also have a Postgres row as a password
-fallback; `3puser` is Postgres-only.
+(so Keycloak federates them); `3puser` is a Keycloak-local account. Login is
+SSO-only for everyone.
 
 ## Notes / not-for-prod
 
@@ -77,12 +77,15 @@ fallback; `3puser` is Postgres-only.
   `KC_HOSTNAME_BACKCHANNEL_DYNAMIC`).
 - The apihub app port is **not** published; reach it only through a frontend
   (this is what makes the `X-Source` portal header trustworthy).
-- MongoDB's SSPL licence is a production concern; it's fine for local dev.
-- Real Nexus DA must be configured to emit `groups`/`uidNumber`/`gidNumber`
-  claims for the token-based role resolution to work in prod.
+- **File listing is not wired yet** — the Mongo catalog was removed (SSPL
+  licence) and StarFish will provide `/api/files` in a later PR, so "My Files"
+  is empty. Downloads/share-links work off known paths and are unaffected.
+- Real Nexus DA delivers group membership as `memberOf` (full AD DNs); the app
+  parses the CN from each. The dev group names (`hpe-access` etc.) are
+  placeholders — the real AD group→role mapping is a stakeholder question.
 
 ## Reset
 
 ```bash
-docker compose down -v        # also wipes pgdata/mongodata/lustre/ldap volumes
+docker compose down -v        # also wipes pgdata/lustre/ldap volumes
 ```

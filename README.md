@@ -49,8 +49,7 @@ host-specific gotchas discovered during development.
 
 File access is **not** currently enforced against real Lustre ACLs at the
 OS level. nginx serves all files as a generic system user; the only
-access control today is (a) MongoDB query filtering for what appears in
-the UI, and (b) per-user scoped, expiring tokens. A bug in token issuance
+access control today is per-user scoped, expiring tokens. A bug in token issuance
 logic could result in a token pointing at a file the requester was never
 authorized to read by the actual filesystem permissions. See the full
 security assessment doc (shared separately with the Solution Architect)
