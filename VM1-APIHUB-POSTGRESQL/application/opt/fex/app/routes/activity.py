@@ -13,7 +13,7 @@ from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app import db
-from app.auth.session import require_role
+from app.auth.session import require_role, require_session
 
 router = APIRouter()
 
@@ -95,6 +95,35 @@ async def list_activity(request: Request, user: dict = Depends(require_role(["VC
         total = await conn.fetchval(f"SELECT count(*) FROM audit_events{where}", *args)
     return JSONResponse({"events": [_row(r) for r in rows], "total": total,
                          "limit": limit, "offset": offset})
+
+
+@router.get("/api/my-activity")
+async def list_my_activity(request: Request, user: dict = Depends(require_session)):
+    """A user's OWN audit trail — self-service transparency for any signed-in user
+    (incl. 3P, who are barred from the full /api/activity view). SECURITY: the
+    scope is `actor = the session's user_id`, set server-side from the session and
+    NEVER from a client parameter, so a caller can only ever see their own events.
+    Returns a reduced field set (no other actors, roles, or internal detail blob)."""
+    try:
+        limit = min(max(int(request.query_params.get("limit", 200)), 1), _MAX_LIMIT)
+    except ValueError:
+        limit = 200
+    async with db.pg_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT ts, event_type, category, outcome, target, target_type, ip "
+            "FROM audit_events WHERE actor = $1 ORDER BY ts DESC, id DESC LIMIT $2",
+            user["user_id"], limit,
+        )
+    events = [{
+        "ts":          r["ts"].isoformat() if r["ts"] else None,
+        "event_type":  r["event_type"],
+        "category":    r["category"],
+        "outcome":     r["outcome"],
+        "target":      r["target"],
+        "target_type": r["target_type"],
+        "ip":          r["ip"],
+    } for r in rows]
+    return JSONResponse({"events": events})
 
 
 @router.get("/action/activity/export")

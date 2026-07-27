@@ -22,6 +22,7 @@ volumes:
   kcimport:      # rendered Keycloak realm (config-render -> keycloak)
   promdata:      # Prometheus TSDB
   grafanadata:   # Grafana state
+  clamdb:        # ClamAV virus DB (persists across up/down so freshclam only downloads once)
 
 services:
 
@@ -59,6 +60,7 @@ services:
     volumes:
       - ldapdata:/var/lib/ldap
       - ldapconfig:/etc/ldap/slapd.d
+      - ./certs/out/openldap:/run/ldap-tls:ro   # StartTLS material (demo CA)
     ports:
       - "127.0.0.1:${FEX_LDAP_PORT:-1389}:389"
     networks:
@@ -143,8 +145,9 @@ services:
       OAUTH_JWKS_URL: http://keycloak:8080/realms/fex/protocol/openid-connect/certs
       OAUTH_END_SESSION_URL: http://localhost:${FEX_KEYCLOAK_PORT:-8080}/realms/fex/protocol/openid-connect/logout
       # ── Storage explorer: setuid lister (ACL-enforced) + StarFish catalog ──
-      NFS_LISTER_URL: http://nfs-lister:9002
-      FEX_LISTER_SECRET: ${FEX_LISTER_SECRET:?set FEX_LISTER_SECRET in .env}
+      STORAGE_BROKER_URL: http://storage-broker:9002
+      FEX_STORAGE_BROKER_SECRET: ${FEX_STORAGE_BROKER_SECRET:?set FEX_STORAGE_BROKER_SECRET in .env}
+      FEX_TXHUB_REAP_INTERVAL_S: ${FEX_TXHUB_REAP_INTERVAL_S:-20}  # dev: quick sweep (prod default 300)
       FEX_NFS_MOUNTS: ${FEX_NFS_MOUNTS:-/home,/shared}
       FEX_NFS_HOME_MOUNT: ${FEX_NFS_HOME_MOUNT:-/home}
       FEX_LUSTRE_MOUNTS: ${FEX_LUSTRE_MOUNTS:-/mnt/remote_tmp}
@@ -163,7 +166,7 @@ services:
         condition: service_healthy
       keycloak:
         condition: service_healthy
-      nfs-lister:
+      storage-broker:
         condition: service_healthy
       starfish-mock:
         condition: service_healthy
@@ -213,24 +216,6 @@ services:
       retries: 5
       start_period: 10s
 
-  archive-streamer:
-    build:
-      context: ..
-      dockerfile: docker/archive-streamer/Dockerfile
-    restart: unless-stopped
-    volumes:
-      - lustre:/mnt/remote_tmp
-    networks: [fexinternal]
-    depends_on:
-      lustre-seed:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD-SHELL", "python -c \"import socket; socket.create_connection(('127.0.0.1',9001), timeout=3)\""]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
   datamover-nginx:
     build:
       context: ..
@@ -250,7 +235,9 @@ services:
         condition: service_healthy
       upload-server:
         condition: service_healthy
-      archive-streamer:
+      storage-broker:
+        condition: service_healthy
+      webdav-auth:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/nginx-health || exit 1"]
@@ -330,20 +317,31 @@ services:
   # ── Setuid directory lister: browse/read/write/tar/du AS the accessing user
   #    so the KERNEL enforces POSIX ACLs. Runs as root; isolated internal plane
   #    only (never on the browser/data plane). ──────────────────────────────
-  nfs-lister:
+  storage-broker:
     build:
       context: ..
-      dockerfile: docker/nfs-lister/Dockerfile
+      dockerfile: docker/storage-broker/Dockerfile
     restart: unless-stopped
     environment:
-      LISTER_PORT: "9002"
-      FEX_LISTER_MOUNTS: ${FEX_NFS_MOUNTS:-/home,/shared},${LUSTRE_BASE:-/mnt/remote_tmp}
-      FEX_LISTER_SECRET: ${FEX_LISTER_SECRET:?set FEX_LISTER_SECRET in .env}
-      LISTER_MIN_UID: ${LISTER_MIN_UID:-1000}
+      STORAGE_BROKER_PORT: "9002"
+      FEX_STORAGE_BROKER_MOUNTS: ${FEX_NFS_MOUNTS:-/home,/shared},${LUSTRE_BASE:-/mnt/remote_tmp}
+      FEX_STORAGE_BROKER_SECRET: ${FEX_STORAGE_BROKER_SECRET:?set FEX_STORAGE_BROKER_SECRET in .env}
+      STORAGE_BROKER_MIN_UID: ${STORAGE_BROKER_MIN_UID:-1000}
+      # Multi-select archive: compress fully up to SMALL_MAX, at a fast level up to MEDIUM_MAX,
+      # and STORE (no compression) beyond it — huge/already-compressed Lustre data isn't worth the CPU.
+      FEX_ARCHIVE_SMALL_MAX: ${FEX_ARCHIVE_SMALL_MAX:-2147483648}       # 2 GiB
+      FEX_ARCHIVE_MEDIUM_MAX: ${FEX_ARCHIVE_MEDIUM_MAX:-53687091200}    # 50 GiB
+      # Gated-upload pipeline: quarantine lives under the Lustre mount (off any share); the lister
+      # streams quarantined files to clamd for an AV/EDR verdict before they can be approved.
+      FEX_QUARANTINE_ROOT: ${FEX_QUARANTINE_ROOT:-/mnt/remote_tmp/txhub_quarantine}
+      FEX_CLAMAV_HOST: ${FEX_CLAMAV_HOST:-clamav}
+      FEX_CLAMAV_PORT: ${FEX_CLAMAV_PORT:-3310}
     volumes:
       - nfshome:/home              # rw: uploads write into the user's home (as the user)
       - nfsshared:/shared:ro       # shared tree is read-only through the product
-      - lustre:/mnt/remote_tmp:ro  # Lustre browse/read, setuid-enforced
+      - lustre:/mnt/remote_tmp     # Lustre browse/read (setuid-enforced); rw so ROOT txhub mgmt can
+                                   # build/reap hardlink shares under /mnt/remote_tmp/txhub_shares only
+                                   # (user-facing reads still drop to the user — never write user data)
     networks: [fexinternal]
     depends_on:
       nfs-seed:
@@ -356,6 +354,61 @@ services:
       timeout: 5s
       retries: 5
       start_period: 8s
+
+  # ── ClamAV: AV/EDR engine for the gated-upload pipeline. The lister streams each
+  #    quarantined upload to clamd (INSTREAM, TCP 3310) and gets a clean/infected
+  #    verdict before the file can be approved into a share. On the isolated internal
+  #    network only. First boot downloads the virus DB (slow); it's cached in clamdb. ──
+  clamav:
+    image: clamav/clamav:latest
+    restart: unless-stopped
+    environment:
+      CLAMAV_NO_MILTERD: "true"
+    volumes:
+      - clamdb:/var/lib/clamav
+    networks: [fexinternal]
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 6
+      start_period: 240s
+
+  # ── WebDAV auth broker: native mounts can't do OAuth2, so this SSSD-joined
+  #    sidecar authenticates HTTP Basic against the directory (pam_sss) and
+  #    checks share recipiency with apihub. datamover-nginx auth_requests it for
+  #    every /dav/ request; it hands back the setuid-lister coordinates. ───────
+  webdav-auth:
+    build:
+      context: ..
+      dockerfile: docker/webdav-auth/Dockerfile
+    restart: unless-stopped
+    environment:
+      AD_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
+      FEX_LDAP_URI: ldap://openldap:389
+      FEX_LDAP_READONLY_PW: ${LDAP_READONLY_PASSWORD:?set in .env}
+      FEX_LDAP_CA: /etc/sssd/fex-ca.crt
+      FEX_LDAP_TLS_REQCERT: ${FEX_LDAP_TLS_REQCERT:-demand}
+      FEX_APIHUB_URL: https://apihub-nginx:8443
+      FEX_APIHUB_CA: /etc/sssd/fex-ca.crt
+      FEX_WEBDAV_AUTH_PORT: "8080"
+    volumes:
+      - ./certs/out/ca.crt:/etc/sssd/fex-ca.crt:ro   # validates OpenLDAP + apihub (one demo CA)
+    networks:
+      fexauth:        # reach openldap (StartTLS)
+      fexnet:         # reach apihub-nginx:8443 (recipient check)
+      fexinternal:    # reachable by datamover-nginx auth_request
+    depends_on:
+      openldap:
+        condition: service_healthy
+      apihub-nginx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   # ── StarFish REST mock: offline dev catalog for internal Lustre *listing*
   #    (advisory only — the lister is the read/download enforcement point). ──

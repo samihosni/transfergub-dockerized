@@ -1,0 +1,6 @@
+# PAM stack for FEX WebDAV Basic-auth (used by authd.py via pam_start("fex-webdav")).
+# Delegates entirely to SSSD: pam_sss binds to the directory to verify the
+# password (auth) and checks the account is valid/enabled (account). No local
+# password store — the directory is the single source of truth.
+auth    required pam_sss.so
+account required pam_sss.so

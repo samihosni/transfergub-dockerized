@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Transfer Hub — External Portal</title>
-  <link rel="stylesheet" href="style.css?v=11" />
+  <link rel="stylesheet" href="shared.css?v=5" />
+  <link rel="stylesheet" href="style.css?v=21" />
   <style>
     .badge-ext { font-size:11px;background:rgba(245,158,11,.15);color:var(--warning);padding:2px 8px;border-radius:20px;margin-left:6px; }
     .nav-ico { width:18px; text-align:center; display:inline-block; }
@@ -36,54 +37,64 @@
     <div class="sidebar">
       <nav>
         <div class="nav-label">Navigation</div>
-        <div class="nav-item active" id="nav-files" data-section="files"><span class="nav-ico">📁</span> My Files</div>
-        <div class="nav-item" id="nav-links" data-section="links"><span class="nav-ico">🔗</span> My Download Links</div>
-        <div class="nav-item" id="nav-requests" data-section="requests"><span class="nav-ico">⏳</span> My Pending Requests</div>
+        <div class="nav-item active" id="nav-files" data-section="files">
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke-width="2" stroke-linejoin="round"/>
+            <path d="M9 10h6M9 13h4" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          Requests
+        </div>
+        <div class="nav-item" id="nav-shared" data-section="shared">
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" stroke-width="2" stroke-linecap="round"/>
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          My Shares
+        </div>
+        <div class="nav-item" id="nav-activity" data-section="activity">
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" stroke-width="2"/>
+            <rect x="9" y="3" width="6" height="4" rx="1" stroke-width="2"/>
+            <path d="M8 12h8M8 16h6" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          My Activity
+        </div>
       </nav>
     </div>
 
     <div class="main">
 
       <div class="section active" id="section-files">
-        <div class="section-title">My Files</div>
-        <div class="section-sub">Browse the storage you can access — you only see files your account can read. To obtain a file, submit a Request; an approver grants a download link that appears under My Download Links.</div>
-        <div class="fx-explorer">
-          <div class="fx-toolbar">
-            <button id="fx-up" class="fx-up" title="Up one level" disabled>⬆</button>
-            <div id="fx-breadcrumb" class="fx-breadcrumb"></div>
+        <div class="xs-head" style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px">
+          <div>
+            <h1 class="xs-h1">Requests</h1>
+            <div class="xs-sub">Ask a data owner to set up a new share or change one you already have. A reviewer actions each request — nothing changes until they approve it.</div>
           </div>
-          <div id="fx-list" class="fx-list">
-            <div class="fx-empty"><div class="loader"></div></div>
-          </div>
+          <button class="btn btn-primary" id="btn-new-request" style="display:inline-flex;align-items:center;gap:7px"><svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke-width="2" stroke-linecap="round"/></svg>New request</button>
         </div>
+        <div id="requests-cards"><div class="xs-empty"><div class="loader"></div></div></div>
       </div>
 
-      <div class="section" id="section-links">
-        <div class="section-title">My Download Links</div>
-        <div class="section-sub">Your approved requests — download the file or mount the link before it expires.</div>
-        <div class="card">
-          <table id="links-table">
-            <thead><tr><th>File</th><th>Type</th><th>Expires</th><th>Download</th></tr></thead>
-            <tbody></tbody>
-          </table>
+      <div class="section" id="section-shared">
+        <div class="xs-head">
+          <h1 class="xs-h1">My Shares</h1>
+          <div class="xs-sub">Shares a data owner has sent to you or one of your groups. Every read is served as your own account, so you only ever receive files your account is permitted to read.</div>
         </div>
+        <div id="shared-cards"><div class="xs-empty"><div class="loader"></div></div></div>
       </div>
 
-      <div class="section" id="section-requests">
-        <div class="section-title">My Pending Requests</div>
-        <div class="section-sub">Requests awaiting an approver's review. Denied requests show the reviewer's note.</div>
-        <div class="card">
-          <table id="pending-table">
-            <thead><tr><th>File</th><th>Status</th><th>Note</th></tr></thead>
-            <tbody></tbody>
-          </table>
+      <div class="section" id="section-activity">
+        <div class="xs-head">
+          <h1 class="xs-h1">My Activity</h1>
+          <div class="xs-sub">Your own audit trail — sign-ins, downloads, uploads and requests recorded for your account. You only ever see your own events, including any read the kernel denied.</div>
         </div>
+        <div id="activity-cards"><div class="xs-empty"><div class="loader"></div></div></div>
       </div>
 
     </div>
   </div>
 
   <div id="toast"></div>
-  <script src="app.js?v=2"></script>
+  <script src="app.js?v=45"></script>
 </body>
 </html>

@@ -1,11 +1,11 @@
 """
 app/oauth.py
 
-OAuth/OIDC SSO for FEX -- the only login path, for both portals. Internal users
-come from the directory (via Keycloak's LDAP federation); 3P users are
-Keycloak-local (a 3p-users group -> 3P_USER). The callback enforces the portal
-boundary (3P via the external portal, internal users via the internal portal)
-using the X-Source header the frontends set.
+OAuth/OIDC SSO for FEX -- the only login path, for both portals. All users come
+from the directory via Keycloak's LDAP federation -- internal users AND 3rd-party
+partners (a per-partner AD group grp-3pp-<partner> -> 3P_USER). The callback enforces
+the portal boundary (3P via the external portal, internal users via the internal
+portal) using the X-Source header the frontends set.
 
 Replaces the old Kerberos/SPNEGO flow (app/sso.py). Authentication happens
 against the org's OAuth/OIDC provider (Nexus DA in prod; a local Keycloak in
@@ -60,7 +60,7 @@ from fastapi.responses import RedirectResponse
 
 from app.config import AD_DOMAIN
 from app import audit
-from app.auth.roles import resolve_roles_from_claims
+from app.auth.roles import resolve_roles_from_claims, group_name
 from app.auth.session import (
     create_session_cookie,
     create_csrf_token,
@@ -169,6 +169,10 @@ def _map_user_from_claims(username: str, claims: dict) -> dict | None:
         "email": claims.get("email", f"{username}@{AD_DOMAIN}"),
         "display_name": claims.get("name", username),
         "roles": roles,
+        # Normalized IdP group names (bare CNs, lowercased) — used to match a
+        # share link's recipient_groups allow-list. Membership is always read
+        # from the caller's own token, never stored per-link.
+        "groups": sorted({group_name(g) for g in groups}),
         "uid": uid,
         "gid": gid,
     }

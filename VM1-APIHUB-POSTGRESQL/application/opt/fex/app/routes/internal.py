@@ -6,9 +6,15 @@ from app import db
 
 from app import audit
 
+from app import webdav_pw
+
 from app.logging_conf import log
 
 from app.utils import now_utc
+
+from app.config import BROKER_SECRET
+
+from app.lister import _to_lister_path
 
 
 
@@ -62,7 +68,9 @@ async def verify_link(request: Request, token: str):
 
 
 
-                "SELECT file_path, status, expires_at FROM links WHERE dm_token=$1",
+                "SELECT l.file_path, l.recipient, l.status, l.expires_at "
+                "FROM links l "
+                "WHERE l.dm_token=$1",
 
 
 
@@ -100,12 +108,6 @@ async def verify_link(request: Request, token: str):
 
                 raise HTTPException(status_code=403, detail="Token expired")
 
-
-
-
-
-
-
             async with conn.transaction():
                 await conn.execute("UPDATE links SET usage_count = usage_count + 1 WHERE dm_token=$1", token)
                 await audit.record(
@@ -115,7 +117,22 @@ async def verify_link(request: Request, token: str):
                     target_type="link", detail={"path": row["file_path"]}, conn=conn,
                 )
 
-            log.info("verify_link_success", path=row["file_path"])
+            # The download is served setuid AS the recipient (kernel enforces
+            # the recipient's pre-existing POSIX ACL — Amt-02: we enforce, never
+            # grant). Relay the bare username + lister secret so the datamover
+            # can forward them to the setuid lister. Both are internal-only
+            # (captured by nginx auth_request_set, never sent to the client).
+            recipient = row["recipient"] or ""
+            x_user = recipient.split("@")[0] if recipient else ""
+
+            # The datamover proxies the download to the lister as ?path=<X-File-Path>,
+            # so the header must already be a lister-mount path. Translate the stored
+            # coordinate (a StarFish volume path like /fz21/... or an already-real
+            # /mnt|/home|/shared path) into the share the lister serves.
+            lister_path = _to_lister_path(row["file_path"])
+
+            log.info("verify_link_success", path=row["file_path"],
+                     lister_path=lister_path, recipient=recipient)
 
             return Response(
 
@@ -129,7 +146,11 @@ async def verify_link(request: Request, token: str):
 
 
 
-                headers={"X-File-Path": row["file_path"]}
+                headers={
+                    "X-File-Path": lister_path,
+                    "X-User": x_user,
+                    "X-Broker-Secret": BROKER_SECRET,
+                },
 
 
 
@@ -152,3 +173,170 @@ async def verify_link(request: Request, token: str):
 
 
         raise
+
+
+# ---------------------------------------------------------------------------
+# WebDAV authorization (called by the SSSD webdav-auth sidecar)
+# ---------------------------------------------------------------------------
+@router.get("/internal/verify-share-webdav")
+async def verify_share_webdav(request: Request, token: str, channel: str = "webdav"):
+    """Authorize a WebDAV mount. The webdav-auth sidecar calls this AFTER it has
+    already authenticated the HTTP Basic credentials against the directory (PAM
+    -> pam_sss -> SSSD). Our job is authorization only: is this directory user —
+    or one of their directory groups — a recipient of the link behind `token`?
+
+    Identity is trusted from the sidecar over the isolated internal network
+    (X-Webdav-User / X-Webdav-Groups from NSS/SSSD), NEVER from the WebDAV client.
+    Works for both share-backed links (recipient_users/groups) and single-file
+    bearer links (recipient). Returns the setuid-lister coordinates + the share's
+    auth mode (X-Webdav-Auth-Mode) on success; 403 for a non-recipient, 404 for an
+    unknown/inactive/expired link.
+
+    This is AUTHORIZATION only — it does not check the password. The sidecar then
+    verifies credentials per the returned mode ('sssd' -> PAM; 'app_password' ->
+    /internal/verify-webdav-apppw). Identity is always the directory user, so the
+    lister still serves setuid AS them regardless of how they authenticate.
+    """
+    user   = (request.headers.get("X-Webdav-User") or "").strip()
+    groups = {g for g in (request.headers.get("X-Webdav-Groups") or "").split(",") if g}
+    if not token or not user:
+        raise HTTPException(status_code=400, detail="Missing token or user")
+    uname = user.split("@", 1)[0].lower()
+
+    try:
+        async with db.pg_pool.acquire(timeout=5.0) as conn:
+            row = await conn.fetchrow(
+                """SELECT l.status, l.expires_at, l.recipient,
+                          l.recipient_users, l.recipient_groups,
+                          l.file_path, l.share_id,
+                          n.share_dir, n.status AS share_status,
+                          n.webdav_auth_mode, n.https_auth_mode
+                     FROM links l
+                     LEFT JOIN txhub_shares n ON n.id = l.share_id
+                    WHERE l.dm_token = $1""",
+                token,
+            )
+            if not row:
+                raise HTTPException(status_code=404, detail="Unknown link")
+            if row["status"] != "active":
+                raise HTTPException(status_code=404, detail="Link inactive")
+            if row["share_id"] is not None and row["share_status"] != "active":
+                raise HTTPException(status_code=404, detail="Share inactive")
+            if now_utc() > row["expires_at"]:
+                await conn.execute("UPDATE links SET status='expired' WHERE dm_token=$1", token)
+                raise HTTPException(status_code=404, detail="Link expired")
+
+            # Recipient set: named users + a legacy single recipient, plus groups.
+            r_users = {u.lower() for u in (row["recipient_users"] or [])}
+            if row["recipient"]:
+                r_users.add(row["recipient"].split("@", 1)[0].lower())
+            r_groups = set(row["recipient_groups"] or [])
+            if uname not in r_users and not (groups & r_groups):
+                raise HTTPException(status_code=403, detail="Not a recipient")
+
+            # Pick the auth mode for the requested channel. Bearer (single-file)
+            # links are always directory-password. A share carries a mode per
+            # channel; direct HTTPS defaults to 'off' (portal-only) until enabled.
+            channel = channel if channel in ("webdav", "https") else "webdav"
+            if row["share_id"] is None:
+                mode = "sssd"
+            elif channel == "https":
+                mode = row["https_auth_mode"] or "off"
+                if mode == "off":
+                    raise HTTPException(status_code=403,
+                                        detail="Direct HTTPS download is disabled for this share")
+            else:
+                mode = row["webdav_auth_mode"] or "sssd"
+                if mode == "off":
+                    raise HTTPException(status_code=403,
+                                        detail="WebDAV is disabled for this share")
+            # A share serves its dir; a bearer link serves its file_path.
+            served = row["share_dir"] if row["share_id"] is not None else row["file_path"]
+            await audit.record(
+                "share.authorize", category=audit.TRANSFER,
+                actor=uname, actor_roles=[], source=channel,
+                ip=audit.client_ip(request), target=served,
+                target_type="share" if row["share_id"] is not None else "link",
+                detail={"via": channel, "mode": mode, "token_share": row["share_id"] is not None},
+                conn=conn,
+            )
+            log.info("verify_share_webdav_ok", user=uname, share_id=row["share_id"],
+                     channel=channel, mode=mode)
+            return Response(
+                content="OK", status_code=200,
+                headers={
+                    "X-File-Path":       _to_lister_path(served),
+                    "X-User":            uname,
+                    "X-Broker-Secret":   BROKER_SECRET,
+                    "X-Share-Auth-Mode": mode,
+                },
+            )
+    except HTTPException:
+        raise
+    except Exception as e:
+        log.error("verify_share_webdav_error", error=str(e))
+        raise
+
+
+@router.post("/internal/verify-webdav-apppw")
+async def verify_webdav_apppw(request: Request):
+    """Verify a WebDAV APP-PASSWORD (share mode='app_password'). The sidecar calls
+    this only after /verify-share-webdav returned mode=app_password, so recipiency
+    is already established; here we check the presented secret against the stored
+    hash — 'shared' (one per share) or 'per_recipient'. 200 on match, 401 otherwise.
+    The credential is never the directory password, so it never reaches the AD/LDAP."""
+    body     = await request.json()
+    token    = (body.get("token") or "").strip()
+    uname    = (body.get("user") or "").split("@", 1)[0].strip().lower()
+    password = body.get("password") or ""
+    channel  = body.get("channel") if body.get("channel") in ("webdav", "https") else "webdav"
+    if not token or not uname or not password:
+        raise HTTPException(status_code=400, detail="Missing token/user/password")
+
+    async with db.pg_pool.acquire(timeout=5.0) as conn:
+        row = await conn.fetchrow(
+            """SELECT n.id AS share_id, n.status,
+                      n.webdav_auth_mode, n.webdav_pw_scope,
+                      n.https_auth_mode,  n.https_pw_scope,
+                      n.webdav_pw_hash
+                 FROM links l JOIN txhub_shares n ON n.id = l.share_id
+                WHERE l.dm_token = $1 AND l.status = 'active' AND l.expires_at > now()""",
+            token,
+        )
+        if not row or row["status"] != "active":
+            raise HTTPException(status_code=404, detail="Unknown or inactive share")
+        # The scope for THIS channel decides which stored secret to check (the
+        # secret store itself is shared across channels).
+        mode  = (row["https_auth_mode"] if channel == "https" else row["webdav_auth_mode"]) or "off"
+        scope = row["https_pw_scope"]  if channel == "https" else row["webdav_pw_scope"]
+        if mode != "app_password":
+            raise HTTPException(status_code=400, detail="Channel does not use app-password auth")
+
+        ok = False
+        if scope == "shared":
+            ok = webdav_pw.verify(password, row["webdav_pw_hash"] or "")
+        elif scope == "per_recipient":
+            prow = await conn.fetchrow(
+                "SELECT pw_hash, revoked_at FROM txhub_webdav_passwords "
+                "WHERE share_id = $1 AND username = $2",
+                row["share_id"], uname,
+            )
+            if prow and prow["revoked_at"] is None and webdav_pw.verify(password, prow["pw_hash"]):
+                ok = True
+                await conn.execute(
+                    "UPDATE txhub_webdav_passwords SET last_used_at = now() "
+                    "WHERE share_id = $1 AND username = $2",
+                    row["share_id"], uname,
+                )
+
+        await audit.record(
+            "share.auth", category=audit.TRANSFER,
+            actor=uname, actor_roles=[], source=channel,
+            outcome="success" if ok else "fail",
+            target=str(row["share_id"]), target_type="share",
+            detail={"mode": "app_password", "scope": scope, "channel": channel},
+            conn=conn,
+        )
+        if not ok:
+            raise HTTPException(status_code=401, detail="Invalid app-password")
+        return Response(content="OK", status_code=200)

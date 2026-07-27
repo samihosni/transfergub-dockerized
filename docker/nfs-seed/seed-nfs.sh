@@ -1,6 +1,6 @@
 #!/bin/sh
 # Seed the dev stand-in for the two NetApp NFS mounts, with ownership/modes that exercise the
-# setuid lister's kernel-enforced access (uids/gids match docker/nfs-lister/Dockerfile):
+# setuid lister's kernel-enforced access (uids/gids match docker/storage-broker/Dockerfile):
 #   /home/<user>   0700  owned <uid>:<primary-gid>  -> only that user can list it
 #   /shared/hpe    2770  root:hpe-access            -> hpe-access members only (bouchmel, pieles)
 #   /shared/za     2770  root:za-access             -> za-access members only (elhosni; bouchmel via
@@ -9,7 +9,7 @@
 # Runs as root; chown by numeric id so the groups need not exist in THIS image.
 set -eu
 
-HPE=50000; ZA=50001; TP=50100
+HPE=50000; ZA=50001; THALES=50100; SAAB=50101
 
 # ── /home : per-user homes (0700 — only that user, served setuid, can read) ──
 chmod 755 /home
@@ -24,7 +24,8 @@ seed_home() {  # <user> <uid> <primary-gid>
 seed_home elhosni  5001 "$ZA"
 seed_home bouchmel 5002 "$HPE"
 seed_home pieles   5003 "$HPE"
-seed_home 3puser   5004 "$TP"
+seed_home 3puser   5004 "$THALES"
+seed_home saabuser 5005 "$SAAB"
 
 # ── /shared : group-gated setgid tree ──────────────────────────────────────
 mkdir -p /shared/apps /shared/modules /shared/hpe /shared/za

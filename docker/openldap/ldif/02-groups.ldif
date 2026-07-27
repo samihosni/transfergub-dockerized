@@ -28,3 +28,66 @@ cn: za-access
 gidNumber: 50001
 description: PLACEHOLDER (name/gid TBD) - intended ZA users -> ZA_USER
 memberUid: elhosni
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Third-party partner groups (AD convention: grp-3pp-<partner>). Real 3rd parties
+# have directory accounts + a per-partner AD group; ANY grp-3pp-* maps to 3P_USER
+# (see roles.py), so onboarding a new partner is a directory change, not a code one.
+# Each group is seeded with a couple of member accounts (see 03-users.ldif).
+# ─────────────────────────────────────────────────────────────────────────────
+
+dn: cn=grp-3pp-thales,ou=groups,@BASE_DN@
+objectClass: posixGroup
+cn: grp-3pp-thales
+gidNumber: 50100
+description: 3rd-party partner Thales -> 3P_USER
+memberUid: 3puser
+memberUid: amayer
+
+dn: cn=grp-3pp-saab,ou=groups,@BASE_DN@
+objectClass: posixGroup
+cn: grp-3pp-saab
+gidNumber: 50101
+description: 3rd-party partner Saab -> 3P_USER
+memberUid: saabuser
+memberUid: blindqvist
+
+dn: cn=grp-3pp-bosch,ou=groups,@BASE_DN@
+objectClass: posixGroup
+cn: grp-3pp-bosch
+gidNumber: 50102
+description: 3rd-party partner Bosch -> 3P_USER
+memberUid: cschmidt
+memberUid: dweber
+
+dn: cn=grp-3pp-continental,ou=groups,@BASE_DN@
+objectClass: posixGroup
+cn: grp-3pp-continental
+gidNumber: 50103
+description: 3rd-party partner Continental -> 3P_USER
+memberUid: efischer
+memberUid: gmeyer
+
+dn: cn=grp-3pp-zf,ou=groups,@BASE_DN@
+objectClass: posixGroup
+cn: grp-3pp-zf
+gidNumber: 50104
+description: 3rd-party partner ZF -> 3P_USER
+memberUid: hwagner
+memberUid: jbecker
+
+dn: cn=grp-3pp-magna,ou=groups,@BASE_DN@
+objectClass: posixGroup
+cn: grp-3pp-magna
+gidNumber: 50105
+description: 3rd-party partner Magna -> 3P_USER
+memberUid: khoffmann
+memberUid: lschulz
+
+dn: cn=grp-3pp-denso,ou=groups,@BASE_DN@
+objectClass: posixGroup
+cn: grp-3pp-denso
+gidNumber: 50106
+description: 3rd-party partner Denso -> 3P_USER
+memberUid: mtanaka
+memberUid: nsato

@@ -51,6 +51,12 @@ CREATE TABLE IF NOT EXISTS links (
     link_type       TEXT        NOT NULL,               -- https | webdav | https-zip | https-tar
     created_by      TEXT        NOT NULL,
     created_by_role TEXT        NOT NULL,               -- VCC_USER | ZA_USER
+    recipient       TEXT,                               -- single-user BEARER link: setuid target whose ACL is enforced (datamover /dl)
+    -- Multi-recipient AUTHENTICATED link (login required): an allow-list of who may use it.
+    -- At download the caller must be in recipient_users OR a member of a recipient_group;
+    -- the file is then served setuid AS THE CALLER (their own ACL — never a grant, Amt-02).
+    recipient_users  TEXT[]     NOT NULL DEFAULT '{}',  -- bare usernames allowed to download
+    recipient_groups TEXT[]     NOT NULL DEFAULT '{}',  -- IdP group names (bare CN, lowercased) allowed to download
     file_path       TEXT        NOT NULL,
     file_path_hash  TEXT        NOT NULL,
     expires_at      TIMESTAMPTZ NOT NULL,
@@ -58,12 +64,21 @@ CREATE TABLE IF NOT EXISTS links (
     request_id      BIGINT      REFERENCES requests(id),
     status          TEXT        NOT NULL DEFAULT 'active',   -- active | expired | revoked
     usage_count     INTEGER     NOT NULL DEFAULT 0,
+    -- txhub: when true, file_path points into a per-share hardlink share
+    -- (<vol>/txhub_shares/<id>/...) the lister built; share_dir must be reaped on
+    -- revoke/expiry (the hardlink keeps the data alive until then).
+    txhub_backed        BOOLEAN     NOT NULL DEFAULT false,
+    share_dir       TEXT,                               -- real <vol>/txhub_shares/<id> dir, NULL if not txhub
+    share_reaped_at TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     revoked_at      TIMESTAMPTZ,
     revoked_by      TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_links_created_by ON links (created_by);
-CREATE INDEX IF NOT EXISTS idx_links_request_id ON links (request_id);
+CREATE INDEX IF NOT EXISTS idx_links_created_by   ON links (created_by);
+CREATE INDEX IF NOT EXISTS idx_links_request_id   ON links (request_id);
+-- reaper sweep predicate: unreaped txhub shares whose link is done/expired
+CREATE INDEX IF NOT EXISTS idx_links_txhub_reap   ON links (status, expires_at)
+    WHERE txhub_backed AND share_reaped_at IS NULL;
 
 -- upload_sessions: one-hour upload tokens issued by /action/upload/init,
 -- verified by the datamover's auth_request before the upload streams in.

@@ -87,6 +87,7 @@ Endpoints:
 
 
 import asyncio
+import os
 import time
 
 
@@ -105,7 +106,7 @@ from app import db
 
 from app.logging_conf import log
 
-from app.routes import auth_routes, files, links, requests, upload, internal, health, activity
+from app.routes import auth_routes, files, links, upload, internal, health, activity, shares, share_requests
 from app import audit
 from app import metrics
 from app.auth.session import read_session, get_source
@@ -200,6 +201,9 @@ async def startup():
 
     await db.startup()
 
+    global _txhub_reaper_task
+    _txhub_reaper_task = asyncio.create_task(_txhub_reaper())
+
 
 
 
@@ -212,7 +216,71 @@ async def shutdown():
 
 
 
+    if _txhub_reaper_task:
+        _txhub_reaper_task.cancel()
+
     await db.shutdown()
+
+
+# ── txhub share reaper ──────────────────────────────────────────────────
+# Hardlink shares MUST be cleaned up or they keep the source data alive on the
+# volume past the share's life (governance tail). Expiry is otherwise lazy and there
+# is no other background job. Guard with a Postgres advisory lock so that, across the
+# N gunicorn workers, only ONE runs the sweep at a time.
+_txhub_reaper_task = None
+_TXHUB_REAP_LOCK = 0x7478687562726561          # arbitrary constant advisory-lock key
+
+
+async def _txhub_reaper():
+    from app.lister import txhub_reap
+    interval = int(os.getenv("FEX_TXHUB_REAP_INTERVAL_S", "300"))
+    while True:
+        try:
+            await asyncio.sleep(interval)
+            async with db.pg_pool.acquire() as conn:
+                if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", _TXHUB_REAP_LOCK):
+                    continue                    # another worker holds the sweep this round
+                try:
+                    # First-class shares: reap when deleted, expired, or an ephemeral
+                    # quick-share whose last active link has died.
+                    rows = await conn.fetch(
+                        "SELECT id, share_dir FROM txhub_shares n "
+                        "WHERE reaped_at IS NULL AND share_dir IS NOT NULL AND ("
+                        "  status='deleted' "
+                        "  OR (expires_at IS NOT NULL AND expires_at <= now()) "
+                        "  OR (ephemeral AND NOT EXISTS (SELECT 1 FROM links l "
+                        "        WHERE l.share_id = n.id AND l.status='active' AND l.expires_at > now()))"
+                        ")")
+                    for r in rows:
+                        ok, err = await txhub_reap(r["share_dir"])
+                        if ok:
+                            await conn.execute(
+                                "UPDATE txhub_shares SET reaped_at=now(), status='deleted' WHERE id=$1", r["id"])
+                            await conn.execute(
+                                "UPDATE links SET share_reaped_at=now() WHERE share_id=$1", r["id"])
+                        else:
+                            log.warning("txhub_sweep_reap_failed", share_id=r["id"], error=err)
+                    # Legacy per-link shares (pre-migration, no share_id).
+                    legacy = await conn.fetch(
+                        "SELECT id, share_dir FROM links "
+                        "WHERE txhub_backed AND share_id IS NULL AND share_reaped_at IS NULL "
+                        "AND share_dir IS NOT NULL AND (status IN ('revoked','expired') OR expires_at <= now())")
+                    for r in legacy:
+                        ok, err = await txhub_reap(r["share_dir"])
+                        if ok:
+                            await conn.execute(
+                                "UPDATE links SET share_reaped_at=now(), "
+                                "status = CASE WHEN status='active' THEN 'expired' ELSE status END WHERE id=$1", r["id"])
+                        else:
+                            log.warning("txhub_sweep_reap_failed", link_id=r["id"], error=err)
+                    if rows or legacy:
+                        log.info("txhub_sweep", shares=len(rows), legacy=len(legacy))
+                finally:
+                    await conn.execute("SELECT pg_advisory_unlock($1)", _TXHUB_REAP_LOCK)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                  # never let the reaper die on a transient error
+            log.warning("txhub_reaper_error", error=str(e))
 
 
 
@@ -232,8 +300,6 @@ app.include_router(files.router)
 
 app.include_router(links.router)
 
-app.include_router(requests.router)
-
 app.include_router(upload.router)
 
 app.include_router(internal.router)
@@ -241,6 +307,10 @@ app.include_router(internal.router)
 app.include_router(health.router)
 
 app.include_router(activity.router)
+
+app.include_router(shares.router)
+
+app.include_router(share_requests.router)
 
 
 
@@ -289,6 +359,7 @@ _DENIAL_EVENTS = {
     "/action/upload/init":      ("upload.init",           audit.TRANSFER),
     "/action/upload/nfs":       ("file.upload",           audit.TRANSFER),
     "/action/download":         ("file.download",         audit.TRANSFER),
+    "/action/link/download":    ("file.download",         audit.TRANSFER),
     "/action/download-archive": ("file.download_archive", audit.TRANSFER),
     "/internal/verify-link":    ("link.download",         audit.TRANSFER),
     "/internal/verify-upload":  ("upload.verify",         audit.TRANSFER),

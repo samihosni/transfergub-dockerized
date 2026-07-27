@@ -61,6 +61,9 @@ gen_cert apihub \
 gen_cert datamover \
     "DNS:fex-datamover.int.oden2.com,DNS:se01fz99fxd003.int.oden2.com,DNS:se01fz99fxd004.int.oden2.com,DNS:se01fz99fxd003,DNS:se01fz99fxd004,DNS:datamover-nginx,DNS:localhost,IP:127.0.0.1,IP:10.72.195.209,IP:10.72.195.207,IP:10.72.195.208"
 
+gen_cert openldap \
+    "DNS:openldap,DNS:se01fz99ad003.int.oden2.com,DNS:se01fz99ad003,DNS:localhost,IP:127.0.0.1"
+
 gen_cert frontend-external \
     "DNS:se01fz99fxf003.int.oden2.com,DNS:se01fz99fxf003,DNS:frontend-external,DNS:localhost,IP:127.0.0.1"
 

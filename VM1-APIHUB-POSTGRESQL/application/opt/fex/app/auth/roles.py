@@ -34,7 +34,10 @@ def resolve_roles_from_claims(groups, uid=None, gid=None) -> list:
     (or groups) claim. uid/gid are an optional dev-only fallback."""
     roles: list = []
     for g in groups or []:
-        role = GROUP_ROLE_MAP.get(group_name(g))
+        name = group_name(g)
+        # Any 3rd-party partner group (AD convention grp-3pp-<partner>) -> 3P_USER, so a new
+        # partner is a directory change, not a code change. Explicit map still wins for the rest.
+        role = GROUP_ROLE_MAP.get(name) or ("3P_USER" if name.startswith("grp-3pp-") else None)
         if role and role not in roles:
             roles.append(role)
 

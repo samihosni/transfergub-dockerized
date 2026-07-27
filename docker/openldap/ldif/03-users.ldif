@@ -1,5 +1,8 @@
-# Internal users only. Third parties are external and live in Keycloak.
-# uidNumber/gidNumber are the SFU/POSIX fields SSSD resolves on the cluster nodes.
+# Directory accounts — internal users AND third-party partners. Real 3rd parties
+# have AD accounts + a per-partner AD group (grp-3pp-<partner>), so they live in the
+# directory too (Keycloak federates them exactly like internal users; nothing is
+# Keycloak-local). uidNumber/gidNumber are the SFU/POSIX fields SSSD resolves on the
+# cluster nodes.
 
 dn: uid=bouchmel,ou=users,@BASE_DN@
 objectClass: inetOrgPerson
@@ -41,5 +44,204 @@ mail: elhosni@int.oden2.com
 uidNumber: 23047
 gidNumber: 50001
 homeDirectory: /mnt/remote_tmp/elhosni_dir
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+# ── Third-party partners (directory accounts, member of a grp-3pp-<partner> group) ──
+dn: uid=3puser,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: 3puser
+cn: Third Party
+sn: Party
+displayName: Third Party (Thales)
+mail: 3puser@int.oden2.com
+uidNumber: 23050
+gidNumber: 50100
+homeDirectory: /home/3puser
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=saabuser,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: saabuser
+cn: Saab User
+sn: User
+displayName: Saab User (Saab)
+mail: saabuser@int.oden2.com
+uidNumber: 23051
+gidNumber: 50101
+homeDirectory: /home/saabuser
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+# A second member per partner group, so every grp-3pp-<partner> is populated.
+# These are recipients (they receive shares) — no seeded cluster home needed.
+dn: uid=amayer,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: amayer
+cn: Anne Mayer
+sn: Mayer
+displayName: Anne Mayer (Thales)
+mail: amayer@int.oden2.com
+uidNumber: 23052
+gidNumber: 50100
+homeDirectory: /home/amayer
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=blindqvist,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: blindqvist
+cn: Bjorn Lindqvist
+sn: Lindqvist
+displayName: Bjorn Lindqvist (Saab)
+mail: blindqvist@int.oden2.com
+uidNumber: 23053
+gidNumber: 50101
+homeDirectory: /home/blindqvist
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=cschmidt,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: cschmidt
+cn: Clara Schmidt
+sn: Schmidt
+displayName: Clara Schmidt (Bosch)
+mail: cschmidt@int.oden2.com
+uidNumber: 23054
+gidNumber: 50102
+homeDirectory: /home/cschmidt
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=dweber,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: dweber
+cn: David Weber
+sn: Weber
+displayName: David Weber (Bosch)
+mail: dweber@int.oden2.com
+uidNumber: 23055
+gidNumber: 50102
+homeDirectory: /home/dweber
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=efischer,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: efischer
+cn: Eva Fischer
+sn: Fischer
+displayName: Eva Fischer (Continental)
+mail: efischer@int.oden2.com
+uidNumber: 23056
+gidNumber: 50103
+homeDirectory: /home/efischer
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=gmeyer,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: gmeyer
+cn: Georg Meyer
+sn: Meyer
+displayName: Georg Meyer (Continental)
+mail: gmeyer@int.oden2.com
+uidNumber: 23057
+gidNumber: 50103
+homeDirectory: /home/gmeyer
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=hwagner,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: hwagner
+cn: Hanna Wagner
+sn: Wagner
+displayName: Hanna Wagner (ZF)
+mail: hwagner@int.oden2.com
+uidNumber: 23058
+gidNumber: 50104
+homeDirectory: /home/hwagner
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=jbecker,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: jbecker
+cn: Jonas Becker
+sn: Becker
+displayName: Jonas Becker (ZF)
+mail: jbecker@int.oden2.com
+uidNumber: 23059
+gidNumber: 50104
+homeDirectory: /home/jbecker
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=khoffmann,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: khoffmann
+cn: Klara Hoffmann
+sn: Hoffmann
+displayName: Klara Hoffmann (Magna)
+mail: khoffmann@int.oden2.com
+uidNumber: 23060
+gidNumber: 50105
+homeDirectory: /home/khoffmann
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=lschulz,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: lschulz
+cn: Lars Schulz
+sn: Schulz
+displayName: Lars Schulz (Magna)
+mail: lschulz@int.oden2.com
+uidNumber: 23061
+gidNumber: 50105
+homeDirectory: /home/lschulz
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=mtanaka,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: mtanaka
+cn: Mei Tanaka
+sn: Tanaka
+displayName: Mei Tanaka (Denso)
+mail: mtanaka@int.oden2.com
+uidNumber: 23062
+gidNumber: 50106
+homeDirectory: /home/mtanaka
+loginShell: /bin/bash
+userPassword: @USER_PW_HASH@
+
+dn: uid=nsato,ou=users,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: nsato
+cn: Naoki Sato
+sn: Sato
+displayName: Naoki Sato (Denso)
+mail: nsato@int.oden2.com
+uidNumber: 23063
+gidNumber: 50106
+homeDirectory: /home/nsato
 loginShell: /bin/bash
 userPassword: @USER_PW_HASH@

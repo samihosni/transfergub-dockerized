@@ -11,25 +11,10 @@
   "resetPasswordAllowed": false,
   "editUsernameAllowed": false,
 
-  "groups": [
-    { "name": "3p-users", "path": "/3p-users", "_comment": "External third parties; no LDAP counterpart. Maps to 3P_USER." }
-  ],
+  "_comment_dir": "All users (internal AND third-party partners) and all groups (incl. grp-3pp-<partner>) are federated from OpenLDAP — nothing is Keycloak-local. See components.openldap below and docker/openldap/ldif/.",
+  "groups": [],
 
-  "users": [
-    {
-      "_comment": "External third party: a Keycloak-local account (not in LDAP), member of 3p-users -> 3P_USER.",
-      "username": "3puser",
-      "enabled": true,
-      "emailVerified": true,
-      "email": "3puser@example.com",
-      "firstName": "Third",
-      "lastName": "Party",
-      "credentials": [
-        { "type": "password", "value": "@USER_PASSWORD@", "temporary": false }
-      ],
-      "groups": ["/3p-users"]
-    }
-  ],
+  "users": [],
 
   "clients": [
     {

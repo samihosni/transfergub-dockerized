@@ -100,9 +100,9 @@ NFS_HOME_MOUNT     = os.getenv("FEX_NFS_HOME_MOUNT", "/home").rstrip("/")
 
 # The privileged setuid lister — serves listings/reads/writes AS the user, so
 # the kernel enforces ACLs. The app NEVER overrides ACLs (DOC-211 HLD Amt-02).
-NFS_LISTER_URL     = os.getenv("NFS_LISTER_URL", "").rstrip("/")
-LISTER_SECRET      = os.getenv("FEX_LISTER_SECRET", "")
-NFS_ENABLED        = bool(NFS_LISTER_URL and LISTER_SECRET)
+STORAGE_BROKER_URL     = os.getenv("STORAGE_BROKER_URL", "").rstrip("/")
+BROKER_SECRET      = os.getenv("FEX_STORAGE_BROKER_SECRET", "")
+NFS_ENABLED        = bool(STORAGE_BROKER_URL and BROKER_SECRET)
 
 # Dev remap: the StarFish mock collapses all Lustre volumes onto LUSTRE_BASE;
 # prod leaves this empty and /<volume>/<rel> is already the real mount path.
@@ -205,7 +205,16 @@ GROUP_ROLE_MAP = {
 
     "za-access": "ZA_USER",   # ZA researchers/engineers
 
-    "3p-users":  "3P_USER",   # Keycloak-local external third parties
+    # 3rd-party partners: per-partner AD groups grp-3pp-<partner>. Listed here for the
+    # recipient-picker suggestions; role resolution also has a grp-3pp-* prefix rule
+    # (see auth/roles.py) so onboarding a new partner needs no code change.
+    "grp-3pp-thales":      "3P_USER",
+    "grp-3pp-saab":        "3P_USER",
+    "grp-3pp-bosch":       "3P_USER",
+    "grp-3pp-continental": "3P_USER",
+    "grp-3pp-zf":          "3P_USER",
+    "grp-3pp-magna":       "3P_USER",
+    "grp-3pp-denso":       "3P_USER",
 
 
 

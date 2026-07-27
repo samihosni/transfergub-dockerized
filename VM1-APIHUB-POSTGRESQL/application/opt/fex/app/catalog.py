@@ -81,7 +81,7 @@ async def browse(vol: str, subpath: str) -> list:
     out = []
     for it in items:
         name = it.get("Basename") or it.get("fn")
-        if not name or name in (".", ".."):
+        if not name or name in (".", "..") or name == "txhub_shares":   # hide the txhub share area
             continue
         t = it.get("Type", 0)
         try:

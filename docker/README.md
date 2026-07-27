@@ -77,9 +77,9 @@ SSO-only for everyone.
   `KC_HOSTNAME_BACKCHANNEL_DYNAMIC`).
 - The apihub app port is **not** published; reach it only through a frontend
   (this is what makes the `X-Source` portal header trustworthy).
-- **File listing is not wired yet** — the Mongo catalog was removed (SSPL
-  licence) and StarFish will provide `/api/files` in a later PR, so "My Files"
-  is empty. Downloads/share-links work off known paths and are unaffected.
+- **File listing is not wired yet** — StarFish will provide `/api/files` in a
+  later PR, so "My Files" is empty. Downloads/share-links work off known paths
+  and are unaffected.
 - Real Nexus DA delivers group membership as `memberOf` (full AD DNs); the app
   parses the CN from each. The dev group names (`hpe-access` etc.) are
   placeholders — the real AD group→role mapping is a stakeholder question.
