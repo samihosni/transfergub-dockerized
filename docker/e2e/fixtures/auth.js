@@ -77,13 +77,21 @@ async function createShare(curatorContext, opts) {
 }
 
 // ── The extended test: an `actor(username)` factory that returns a live, signed-in page ──
+// Recording is opt-in (E2E_VIDEO=1). Because each actor is a MANUALLY-created context,
+// Playwright's config-level `video` doesn't apply — we pass recordVideo here and, after the
+// test, save each user's clip to a friendly name under test-results/videos/<test>__<user>.webm.
+const RECORD = !!process.env.E2E_VIDEO;
+
 const test = base.test.extend({
   actor: async ({ browser }, use) => {
     const opened = [];
     const make = async (username) => {
-      const context = await browser.newContext({ ignoreHTTPSErrors: true });
-      opened.push(context);
+      const context = await browser.newContext({
+        ignoreHTTPSErrors: true,
+        ...(RECORD ? { recordVideo: { dir: 'test-results/videos', size: { width: 1440, height: 900 } } } : {}),
+      });
       const page = await context.newPage();
+      opened.push({ context, page, username });
       // The app uses native confirm()/prompt() (e.g. "Mark request approved?"). Playwright dismisses
       // dialogs by default, which would silently cancel those actions — accept them instead.
       page.on('dialog', d => d.accept().catch(() => {}));
@@ -91,7 +99,17 @@ const test = base.test.extend({
       return { username, context, page };
     };
     await use(make);
-    for (const c of opened) await c.close();
+    const slug = (base.test.info().titlePath.join(' ') || 'test').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60);
+    const seen = {};
+    for (const { context, page, username } of opened) {
+      await context.close(); // finalizes the video
+      if (RECORD && page.video()) {
+        const n = (seen[username] = (seen[username] || 0) + 1);
+        const name = `${slug}__${username}${n > 1 ? '-' + n : ''}.webm`;
+        try { await page.video().saveAs('test-results/videos/' + name); } catch (e) {}
+        try { await page.video().delete(); } catch (e) {}
+      }
+    }
   },
 });
 

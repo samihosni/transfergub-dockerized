@@ -11,10 +11,15 @@ test('unpublishing a share revokes the partner\'s access', async ({ actor }) => 
   await partner.page.click('#nav-shared');
   await expect(partner.page.locator('.xs-card', { hasText: name })).toBeVisible({ timeout: 15000 });
 
-  // Unpublish via the ⋯ menu (native confirm is auto-accepted by the fixture)
+  // Unpublish via the ⋯ menu (native confirm is auto-accepted by the fixture).
+  // Scroll the row + menu item into view first so a long shares list doesn't push them off-screen.
   await curator.page.click('#nav-shares');
-  await curator.page.locator('.shl-row', { hasText: name }).locator('.shl-more').click();
-  await curator.page.locator('.shl-menu-item[data-a="unpublish"]').click();
+  const row = curator.page.locator('.shl-row', { hasText: name });
+  await row.scrollIntoViewIfNeeded();
+  await row.locator('.shl-more').click();
+  const unpublish = curator.page.locator('.shl-menu-item[data-a="unpublish"]');
+  await unpublish.scrollIntoViewIfNeeded();
+  await unpublish.click();
   await expect(curator.page.locator('#toast')).toBeVisible({ timeout: 10000 });
 
   // Partner no longer sees it

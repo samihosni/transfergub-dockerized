@@ -16,8 +16,12 @@ module.exports = defineConfig({
     headless: true,
     actionTimeout: 15_000,
     navigationTimeout: 30_000,
+    // Video recording is opt-in: `E2E_VIDEO=1 npx playwright test` saves a .webm per user
+    // (see the actor fixture — it wires recordVideo, since our contexts are created manually).
+    // While recording, pace every action like a human (tune with E2E_SLOWMO, ms); 0 otherwise.
+    launchOptions: { slowMo: process.env.E2E_VIDEO ? Number(process.env.E2E_SLOWMO || 1000) : 0 },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    video: 'off',
+    video: process.env.E2E_VIDEO ? 'on' : 'off',
   },
 });
