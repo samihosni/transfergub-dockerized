@@ -31,11 +31,18 @@ function _xsAuth(mode, scope) {
     if (mode === 'sssd') return 'your directory password';
     return 'disabled';
 }
+// A fetch() that hit an expired/missing session. The apihub's 401 handler (main.py) 303-redirects
+// protected /api and /action calls to /login.html, which fetch() silently FOLLOWS — so the tell is a
+// redirect that lands on the login page, not a 401 status. (Also honor a genuine 401, in case the API
+// is later changed to content-negotiate and return 401 to XHR/fetch.)
+function _sessionLost(res) {
+    return res.status === 401 || (res.redirected && /\/login(\.html)?(\?|#|$)/i.test(res.url || ''));
+}
 async function loadSharedLinks() {
     const el = document.getElementById('shared-cards');
     if (!el) return;
     let data;
-    try { const res = await fetch('/api/shared-links'); if (res.status === 401) { window.location.href = '/login.html'; return; } data = await res.json(); }
+    try { const res = await fetch('/api/shared-links'); if (_sessionLost(res)) { window.location.href = '/login.html'; return; } data = await res.json(); }
     catch { el.className = ''; el.innerHTML = _emptyState({ icon: 'info', tint: 'muted', title: 'Couldn’t reach the storage service', body: 'Listings are temporarily unavailable. Your files are safe — this affects browsing only. Retry in a moment.', button: 'Retry', btnId: 'xs-retry' }); const r = el.querySelector('#xs-retry'); if (r) r.onclick = loadSharedLinks; return; }
     const links = (data.links || []).filter(l => l.is_share);
     if (!links.length) { el.className = ''; el.innerHTML = _emptyState({ icon: 'folder', tint: 'muted', title: 'No shares yet', body: 'When someone shares files with you or your group, they’ll appear here. Nothing is shared with you right now.', button: 'Request a share', btnId: 'xs-req', btnPrimary: false }); const rq = el.querySelector('#xs-req'); if (rq) rq.onclick = () => openRequestModal(); return; }
@@ -344,6 +351,13 @@ function openShareBrowser(token, name, opts = {}) {
         }
         let d; try {
             const res = await fetch(`/api/share/${encodeURIComponent(token)}/list?path=${encodeURIComponent(rel)}`);
+            if (_sessionLost(res)) {
+                // Expired/missing session — an auth problem, NOT a revoked share. Prompt re-login
+                // instead of the alarming "withdrawn" message (which is reserved for 403/404/410).
+                list.innerHTML = _emptyState({ icon: 'lock', tint: 'blue', title: 'Your session expired', body: 'You’ve been signed out for security. Sign in again to keep browsing — your access to this share hasn’t changed.', button: 'Sign in again', btnId: 'nb-signin', btnPrimary: true });
+                const s = list.querySelector('#nb-signin'); if (s) s.onclick = () => { window.location.href = '/login.html'; };
+                return;
+            }
             if (res.status === 403 || res.status === 404 || res.status === 410) {
                 list.innerHTML = _emptyState({ icon: 'warning', tint: 'red', title: 'Access was withdrawn', body: 'This share is no longer available to your account. The data owner may have unpublished it or removed your access. Contact them if you think this is a mistake.' });
                 return;
@@ -458,7 +472,7 @@ async function loadMyActivity() {
     const el = document.getElementById('activity-cards');
     if (!el) return;
     let data;
-    try { const res = await fetch('/api/my-activity'); if (res.status === 401) { window.location.href = '/login.html'; return; } data = await res.json(); }
+    try { const res = await fetch('/api/my-activity'); if (_sessionLost(res)) { window.location.href = '/login.html'; return; } data = await res.json(); }
     catch { el.className = ''; el.innerHTML = '<div class="xs-empty">Failed to load.</div>'; return; }
     const events = data.events || [];
     if (!events.length) { el.className = ''; el.innerHTML = '<div class="xs-empty">No activity recorded yet — your sign-ins, requests, and downloads will appear here.</div>'; return; }
@@ -682,7 +696,7 @@ async function openRequestModal() {
         try {
             const url = fpVol ? `/api/files?vol=${encodeURIComponent(fpVol)}&path=${encodeURIComponent(fpRel)}` : '/api/files';
             const res = await fetch(url);
-            if (res.status === 401) { window.location.href = '/login.html'; return; }
+            if (_sessionLost(res)) { window.location.href = '/login.html'; return; }
             data = await res.json();
         } catch { list.innerHTML = '<div style="padding:20px;text-align:center;color:var(--muted);font-size:12.5px">Failed to load.</div>'; return; }
         const atRoot = !fpVol;
@@ -832,7 +846,7 @@ async function openFilePicker(seed, onDone) {
         try {
             const url = vol ? `/api/files?vol=${encodeURIComponent(vol)}&path=${encodeURIComponent(rel)}` : '/api/files';
             const res = await fetch(url);
-            if (res.status === 401) { window.location.href = '/login.html'; return; }
+            if (_sessionLost(res)) { window.location.href = '/login.html'; return; }
             data = await res.json();
         } catch { list.innerHTML = '<div style="padding:20px;color:var(--muted)">Failed to load.</div>'; return; }
         const atRoot = !vol;

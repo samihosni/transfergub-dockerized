@@ -10,6 +10,13 @@ function getCookie(name) {
 
 }
 
+// A fetch() that hit an expired/missing session. The apihub's 401 handler (main.py) returns 401 to
+// XHR/fetch but 303-redirects real browser navigations to the login page; fetch() silently FOLLOWS a
+// redirect, so the tell is EITHER a 401 status OR a followed redirect landing on the login page.
+function _sessionLost(res) {
+    return res.status === 401 || (res.redirected && /\/(login\.html|action\/login)(\?|#|$)/i.test(res.url || ''));
+}
+
 
 
 const csrfToken = getCookie("fex_csrf");
@@ -126,7 +133,7 @@ async function loadSharedLinks() {
     let data;
     try {
         const res = await fetch('/api/shared-links');
-        if (res.status === 401) { window.location.href = '/action/login'; return; }
+        if (_sessionLost(res)) { window.location.href = '/action/login'; return; }
         data = await res.json();
     } catch { tbody.innerHTML = '<tr><td colspan="5" class="empty">Failed to load.</td></tr>'; return; }
     // Shares only — the legacy per-file links are no longer surfaced here.
@@ -1703,7 +1710,7 @@ async function loadActivity() {
     let res;
     try { res = await fetch('/api/activity?limit=500'); }
     catch { groupsEl.innerHTML = '<div class="act-empty">Failed to load.</div>'; return; }
-    if (res.status === 401) { window.location.href = '/login.html'; return; }
+    if (_sessionLost(res)) { window.location.href = '/login.html'; return; }
     if (!res.ok) { groupsEl.innerHTML = '<div class="act-empty">Not available — audit access is VCC-only.</div>'; return; }
     _actEvents = (await res.json()).events || [];
     const s = document.getElementById('act-search');
@@ -2400,7 +2407,7 @@ async function loadDashboard() {
 
         const fileRes  = await fetch('/api/files');
 
-        if (fileRes.status === 401) return window.location.href = '/login.html';
+        if (_sessionLost(fileRes)) return window.location.href = '/login.html';
 
         const fileData = await fileRes.json();
 
@@ -3046,7 +3053,7 @@ async function fxNavigate(vol, rel) {
     try {
         const url = fxVol ? `/api/files?vol=${encodeURIComponent(fxVol)}&path=${encodeURIComponent(fxRel)}` : '/api/files';
         const res = await fetch(url);
-        if (res.status === 401) { window.location.href = '/action/login'; return; }
+        if (_sessionLost(res)) { window.location.href = '/action/login'; return; }
         const data = await res.json();
         if (typeof data.can_upload === 'boolean') fxCanUpload = data.can_upload;
         fxRender(data);

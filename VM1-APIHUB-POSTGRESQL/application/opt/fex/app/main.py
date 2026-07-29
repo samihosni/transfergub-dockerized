@@ -420,15 +420,21 @@ async def unauthorized(request: Request, exc):
 
     await _audit_denied(request, 401, exc)
 
-    if request.url.path.startswith("/internal/"):
+    # Real browser NAVIGATIONS (Sec-Fetch-Mode: navigate, or a legacy text/html request) get bounced
+    # to the login page. XHR/fetch calls — and /internal/ service calls — instead get a real 401 JSON,
+    # so the SPA can detect session expiry directly rather than silently following a 303 to the login
+    # HTML (which read as "content unavailable" and mis-rendered expiry as "access withdrawn").
+    sfm = request.headers.get("sec-fetch-mode", "").lower()
 
+    accept = request.headers.get("accept", "")
 
+    is_navigation = sfm == "navigate" or (not sfm and "text/html" in accept)
 
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if is_navigation and not request.url.path.startswith("/internal/"):
 
+        return RedirectResponse(url="/login.html", status_code=303)
 
-
-    return RedirectResponse(url="/login.html", status_code=303)
+    return JSONResponse({"error": "unauthorized"}, status_code=401)
 
 
 
