@@ -501,6 +501,8 @@ def _txhub_promote(quarantine_path, share_dir, dest_rel, users, groups, owner=No
     if not _TXHUB_NS_RE.search(share_dir):
         return 400, {"error": "not a share dir"}
     base = os.path.realpath(share_dir)
+    if not _under_mounts(base):                       # backstop: never operate outside a configured mount (Finding 11)
+        return 400, {"error": "not under a configured mount"}
     if not os.path.isdir(base):
         return 404, {"error": "share missing"}
     target = os.path.realpath(os.path.join(base, (dest_rel or "").lstrip("/")))
@@ -565,6 +567,8 @@ def _txhub_ensure_incoming(share_dir, users, groups, owner=None):
     if not _TXHUB_NS_RE.search(share_dir or ""):
         return 400, {"error": "not a share dir"}
     base = os.path.realpath(share_dir)
+    if not _under_mounts(base):                       # backstop: never operate outside a configured mount (Finding 11)
+        return 400, {"error": "not under a configured mount"}
     if not os.path.isdir(base):
         return 404, {"error": "share missing"}
     inc = os.path.join(base, TXHUB_INCOMING)
@@ -584,6 +588,8 @@ def _txhub_incoming_usage(share_dir):
     if not _TXHUB_NS_RE.search(share_dir or ""):
         return 400, {"error": "not a share dir"}
     base = os.path.realpath(share_dir)
+    if not _under_mounts(base):                       # backstop: never operate outside a configured mount (Finding 11)
+        return 400, {"error": "not under a configured mount"}
     if not os.path.isdir(base):
         return 404, {"error": "share missing"}
     inc = os.path.join(base, TXHUB_INCOMING)
@@ -1275,7 +1281,7 @@ class Handler(BaseHTTPRequestHandler):
                 os.dup2(w, 1)                       # tar's stdout -> the pipe (after the OK frame)
                 parent = os.path.dirname(path.rstrip("/")) or "/"
                 name   = os.path.basename(path.rstrip("/"))
-                os.execvp("tar", ["tar", "-czf", "-", "--ignore-failed-read", "-C", parent, name])
+                os.execvp("tar", ["tar", "-czf", "-", "--ignore-failed-read", "-C", parent, "--", name])
                 os._exit(5)                        # only reached if exec failed
             except Exception:                      # noqa: BLE001
                 try: os.write(w, b"E3")
@@ -1381,7 +1387,7 @@ class Handler(BaseHTTPRequestHandler):
                 args = ["tar", "-c", "--ignore-failed-read"]
                 if prog:
                     args += ["--use-compress-program", prog]
-                args += ["-f", "-", "-C", base] + rels
+                args += ["-f", "-", "-C", base, "--"] + rels   # -- : never treat a filename as a tar option (Finding 12)
                 os.execvp("tar", args)
                 os._exit(5)                        # only reached if exec failed
             except Exception:                      # noqa: BLE001

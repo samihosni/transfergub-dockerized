@@ -36,7 +36,9 @@ def _parse_volumes(raw: str) -> list:
 BACKEND      = os.getenv("FEX_CATALOG_BACKEND", "none").strip().lower()
 API_URL      = os.getenv("STARFISH_API_URL", "").rstrip("/")
 STORAGE_PATH = os.getenv("STARFISH_STORAGE_PATH", "/api/v1/storage")
-VERIFY_SSL   = os.getenv("STARFISH_VERIFY_SSL", "false").strip().lower() in ("1", "true", "yes")
+# TLS verification defaults ON — an operator must EXPLICITLY opt out (Finding 14); the previous
+# default-false silently disabled cert validation against an https StarFish endpoint.
+VERIFY_SSL   = os.getenv("STARFISH_VERIFY_SSL", "true").strip().lower() not in ("0", "false", "no", "off")
 LOCAL_ROOT   = os.getenv("STARFISH_LOCAL_ROOT", "").rstrip("/")
 VOLUMES      = _parse_volumes(os.getenv("STARFISH_VOLUMES", ""))
 

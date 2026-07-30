@@ -328,6 +328,19 @@ services:
       context: ..
       dockerfile: docker/storage-broker/Dockerfile
     restart: unless-stopped
+    # Runs as root only to drop to the caller via setuid() and manage root-owned share dirs. Drop every
+    # default capability and re-add the minimal set (Finding 9); no-new-privileges blocks any setuid-bit
+    # escalation. setuid()/setgid()/setgroups() by root still work (they're syscalls, not caps gained).
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID            # drop to the calling directory user
+      - SETGID            # setgid + setgroups for that user
+      - CHOWN             # chown promoted files / new share dirs
+      - DAC_OVERRIDE      # read/traverse + setfacl on root-owned share trees
+      - FOWNER            # chmod / setfacl on files it owns as root
+    security_opt:
+      - "no-new-privileges:true"
     environment:
       STORAGE_BROKER_PORT: "9002"
       FEX_STORAGE_BROKER_MOUNTS: ${FEX_NFS_MOUNTS:-/home,/shared},${LUSTRE_BASE:-/mnt/remote_tmp}
@@ -428,8 +441,22 @@ services:
       context: ..
       dockerfile: docker/sftp-gateway/Dockerfile
     restart: unless-stopped
+    # Drop all default caps; re-add only what sshd (setuid drop + chroot + pam session) and the
+    # reconciler (bind-mounts) need (Finding 9). no-new-privileges blocks setuid-bit escalation.
+    cap_drop:
+      - ALL
     cap_add:
-      - SYS_ADMIN            # bind-mount the (read-only) share dirs into per-user chroots
+      - SYS_ADMIN           # reconciler: bind-mount the (read-only) share dirs into per-user chroots
+      - SYS_CHROOT          # sshd ChrootDirectory
+      - SETUID              # sshd drops the session to the directory user
+      - SETGID
+      - CHOWN               # reconciler chowns the per-user chroot roots
+      - DAC_OVERRIDE
+      - FOWNER
+      - AUDIT_WRITE         # pam session accounting
+      - KILL
+    security_opt:
+      - "no-new-privileges:true"
     environment:
       AD_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
       FEX_LDAP_URI: ldap://openldap:389
