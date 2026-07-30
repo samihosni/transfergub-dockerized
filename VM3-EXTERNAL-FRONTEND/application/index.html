@@ -4,8 +4,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Transfer Hub — External Portal</title>
-  <link rel="stylesheet" href="shared.css?v=5" />
-  <link rel="stylesheet" href="style.css?v=21" />
+  <link rel="stylesheet" href="shared.css?v=7" />
+  <link rel="stylesheet" href="style.css?v=23" />
+  <script>
+    (function () {
+      function apply(t) { document.documentElement.setAttribute('data-theme', t); try { localStorage.setItem('txhub-theme', t); } catch (e) {} }
+      var t; try { t = localStorage.getItem('txhub-theme'); } catch (e) {}
+      if (t !== 'light' && t !== 'dark') { t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark'; }
+      apply(t);
+      window.toggleTheme = function () { apply(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'); };
+    })();
+  </script>
   <style>
     .badge-ext { font-size:11px;background:rgba(245,158,11,.15);color:var(--warning);padding:2px 8px;border-radius:20px;margin-left:6px; }
     .nav-ico { width:18px; text-align:center; display:inline-block; }
@@ -22,11 +31,24 @@
 <body>
 
   <div class="topbar">
-    <div class="logo">Transfer<span>HUB</span>
-      <span class="badge-ext">External</span>
+    <div class="logo" style="display:flex;align-items:center;gap:9px">
+      <span style="color:var(--accent)">Transfer<span style="color:var(--text)">HUB</span></span>
+      <span style="font-size:11px;background:rgba(245,158,11,.15);color:var(--warning);padding:2px 8px;border-radius:20px;font-weight:600;letter-spacing:0">External</span>
+      <span style="width:1px;height:22px;background:var(--border);margin:0 2px"></span>
+      <div style="display:flex;align-items:center;gap:8px;flex:none">
+        <img src="assets/oden-mark.png?v=2" alt="Oden Cluster" style="height:27px;width:auto;flex:none;display:block" />
+        <div style="display:flex;flex-direction:column;gap:2px;line-height:1">
+          <span style="font-size:13px;font-weight:700;letter-spacing:-.01em;color:var(--text)">Oden</span>
+          <span style="font-size:9.5px;font-weight:500;letter-spacing:.02em;color:var(--brand-oden)">Cluster v2</span>
+        </div>
+      </div>
     </div>
     <div class="user-badge">
       <span>Welcome, <strong id="display-name">…</strong></span>
+      <button type="button" class="theme-toggle" onclick="toggleTheme()" title="Toggle light / dark theme" aria-label="Toggle light / dark theme">
+        <svg class="ico-sun" width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" stroke-width="2"></circle><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4" stroke-width="2" stroke-linecap="round"></path></svg>
+        <svg class="ico-moon" width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      </button>
       <form action="/action/logout" method="POST" style="margin:0">
         <button type="submit" class="btn-logout">Logout</button>
       </form>
@@ -95,6 +117,6 @@
   </div>
 
   <div id="toast"></div>
-  <script src="app.js?v=46"></script>
+  <script src="app.js?v=49"></script>
 </body>
 </html>

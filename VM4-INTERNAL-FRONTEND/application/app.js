@@ -32,8 +32,17 @@ document.addEventListener('DOMContentLoaded', () => {
     // Surface the pending-approval count on the nav badge without opening the section.
     fetch('/api/uploads').then(r => r.ok ? r.json() : null)
         .then(d => { if (d) _updateApprovalsBadge(d.uploads || []); }).catch(() => {});
-    fetch('/api/share-requests').then(r => r.ok ? r.json() : null)
-        .then(d => { if (d) _updateShreqBadge(d.requests || []); }).catch(() => {});
+    // 403 here means the share-request feature is disabled (FEX_SHARE_REQUESTS_ENABLED=false):
+    // hide the review-queue nav entirely.
+    fetch('/api/share-requests').then(r => {
+        if (r.status === 403) { const n = document.getElementById('nav-shrequests'); if (n) n.style.display = 'none'; return null; }
+        return r.ok ? r.json() : null;
+    }).then(d => { if (d) _updateShreqBadge(d.requests || []); }).catch(() => {});
+    // Cache deployment capabilities (drives the Organisations menu + which auth modes the share
+    // editor offers). Fetched once up front so the share modals can read them synchronously.
+    fetch('/api/files').then(r => r.ok ? r.json() : null).then(c => {
+        if (c) { _caps = c; if (c.can_manage_orgs) { const n = document.getElementById('nav-orgs'); if (n) n.style.display = ''; } }
+    }).catch(() => {});
 
 });
 
@@ -65,6 +74,8 @@ document.addEventListener('click', (e) => {
     if (e.target.closest('#btn-new-link')) showSection('create');
 
     if (e.target.closest('#btn-new-share')) openNewShareModal();
+
+    if (e.target.closest('#btn-new-org')) openOrgModal();
 
     if (e.target.closest('#btn-refresh-approvals')) loadUploads();
 
@@ -117,6 +128,8 @@ function showSection(id) {
     if (id === 'shared') loadSharedLinks();
 
     if (id === 'shares') loadShares();
+
+    if (id === 'orgs') loadOrgs();
 
     if (id === 'approvals') loadUploads();
 
@@ -254,11 +267,235 @@ function _shAuthLabel(mode, scope) {
 }
 const _shDaysLeft = n => n.expires_at ? Math.ceil((new Date(n.expires_at).getTime() - Date.now()) / 86400000) : null;
 
+// ── Organisations (bundles of directory groups; shares target these) ─────────
+// Organisations view — a searchable, filterable list grouped by usage (In use / Not yet used).
+let _orgAll = [], _orgQuery = '', _orgFilter = 'all';
+
+async function loadOrgs() {
+    const el = document.getElementById('orgs-cards');
+    if (!el) return;
+    let data;
+    try { const res = await fetch('/api/orgs'); if (_sessionLost(res)) { window.location.href = '/action/login'; return; } data = await res.json(); }
+    catch { el.innerHTML = '<div class="shl-empty">Couldn’t load organisations. Retry in a moment.</div>'; return; }
+    _orgAll = data.orgs || [];
+    // Static shell: search + filter pills + count, then the (re-rendered) list. Keeping the search
+    // input outside renderOrgs preserves focus while typing.
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap">
+        <div style="position:relative;flex:1;min-width:240px;max-width:340px">
+          <svg width="15" height="15" fill="none" stroke="#8b90a4" viewBox="0 0 24 24" style="position:absolute;left:12px;top:50%;transform:translateY(-50%)"><circle cx="11" cy="11" r="7" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke-width="2" stroke-linecap="round"/></svg>
+          <input id="org-search" placeholder="Search organisation or group…" style="width:100%;background:var(--surface2,#1a1d27);border:1px solid var(--border,#2e3347);color:var(--text,#e8eaf0);border-radius:8px;padding:9px 12px 9px 34px;font-size:13px;outline:none"/>
+        </div>
+        <div id="org-filters" style="display:flex;background:var(--surface2,#1a1d27);border:1px solid var(--border,#2e3347);border-radius:8px;padding:3px;gap:2px"></div>
+        <div style="flex:1"></div>
+        <div id="org-count" style="font-size:12.5px;color:var(--muted,#8b90a4);font-variant-numeric:tabular-nums"></div>
+      </div>
+      <div id="org-hint"></div>
+      <div id="orgs-list"></div>`;
+    const s = el.querySelector('#org-search');
+    s.value = _orgQuery;
+    s.oninput = () => { _orgQuery = s.value; renderOrgs(); };
+    s.onfocus = () => { s.style.borderColor = 'var(--accent,#4f8ef7)'; };
+    s.onblur  = () => { s.style.borderColor = 'var(--border,#2e3347)'; };
+    renderOrgs();
+}
+
+// An org's "kind" drives its badge/chip colour: a multi-group bundle, an internal (non-partner) group,
+// or a single partner group (grp-3pp-*, no badge).
+function _orgKind(o) {
+    if ((o.groups || []).length > 1) return 'bundle';
+    return /^grp-3pp-/i.test((o.groups || [])[0] || '') ? 'partner' : 'internal';
+}
+
+function renderOrgs() {
+    const fbox = document.getElementById('org-filters');
+    if (!fbox) return;
+    const FILTERS = [['all', 'All'], ['inuse', 'In use'], ['unused', 'Unused'], ['bundle', 'Bundles']];
+    fbox.innerHTML = FILTERS.map(([k, label]) => {
+        const on = _orgFilter === k;
+        return `<button data-k="${k}" style="border:0;background:${on ? 'var(--accent,#4f8ef7)' : 'transparent'};color:${on ? '#fff' : 'var(--muted,#8b90a4)'};font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:6px;cursor:pointer;white-space:nowrap">${label}</button>`;
+    }).join('');
+    fbox.querySelectorAll('button').forEach(b => b.onclick = () => { _orgFilter = b.dataset.k; renderOrgs(); });
+
+    const q = _orgQuery.trim().toLowerCase();
+    const matches = _orgAll.filter(o => {
+        if (_orgFilter === 'inuse'  && !o.share_count) return false;
+        if (_orgFilter === 'unused' &&  o.share_count) return false;
+        if (_orgFilter === 'bundle' && (o.groups || []).length < 2) return false;
+        if (!q) return true;
+        return (o.name + ' ' + (o.groups || []).join(' ')).toLowerCase().includes(q);
+    });
+    const cnt = document.getElementById('org-count');
+    if (cnt) cnt.textContent = `${matches.length} of ${_orgAll.length} organisation${_orgAll.length === 1 ? '' : 's'}`;
+
+    // Hint: when the unfiltered view has organisations no share targets yet.
+    const unused = _orgAll.filter(o => !o.share_count);
+    const aliases = unused.filter(o => (o.groups || []).length === 1);
+    const hint = document.getElementById('org-hint');
+    if (hint) {
+        if (_orgFilter === 'all' && !q && unused.length) {
+            hint.innerHTML = `<div style="display:flex;align-items:flex-start;gap:11px;background:rgba(79,142,247,.07);border:1px solid rgba(79,142,247,.25);border-radius:10px;padding:11px 14px;margin-bottom:14px">
+                <svg width="16" height="16" fill="none" stroke="#4f8ef7" viewBox="0 0 24 24" style="flex:none;margin-top:1px"><circle cx="12" cy="12" r="9" stroke-width="2"/><path d="M12 11v5M12 8h.01" stroke-width="2" stroke-linecap="round"/></svg>
+                <div style="flex:1;min-width:0;font-size:12.5px;color:#b9bed0;line-height:1.55">${unused.length} organisation${unused.length === 1 ? ' has' : 's have'} no shares yet${aliases.length ? `, and ${aliases.length} of those wrap a single group — until a share targets them they behave exactly like that group.` : '.'}</div>
+                <button id="org-show-unused" style="flex:none;background:transparent;border:1px solid rgba(79,142,247,.45);color:#4f8ef7;border-radius:7px;padding:6px 12px;font-size:12.5px;font-weight:600;cursor:pointer">Show unused</button></div>`;
+            const b = document.getElementById('org-show-unused'); if (b) b.onclick = () => { _orgFilter = 'unused'; renderOrgs(); };
+        } else hint.innerHTML = '';
+    }
+
+    const list = document.getElementById('orgs-list');
+    if (!list) return;
+    if (!matches.length) {
+        const msg = _orgAll.length ? `No organisation matches “${escHtml(_orgQuery)}”.` : 'No organisations yet. Create one to bundle directory groups for sharing.';
+        list.innerHTML = `<div style="text-align:center;padding:56px 20px;color:var(--muted,#8b90a4);font-size:14px;background:var(--surface2,#1a1d27);border:1px solid var(--border,#2e3347);border-radius:12px">${msg}</div>`;
+        return;
+    }
+    const inUse = matches.filter(o => o.share_count);
+    const idle  = matches.filter(o => !o.share_count);
+    let html = '';
+    if (inUse.length) html += _orgSection('In use', '#22c55e', 'Shares target these — editing the groups changes who has access', inUse);
+    if (idle.length)  html += _orgSection('Not yet used', 'var(--muted,#8b90a4)', 'Safe to edit or delete — nothing depends on them', idle);
+    list.innerHTML = `<div style="display:flex;flex-direction:column;gap:20px">${html}</div>`;
+    list.querySelectorAll('[data-org-edit]').forEach(b => b.onclick = () => openOrgModal(+b.dataset.orgEdit, b.dataset.orgName));
+    list.querySelectorAll('[data-org-menu]').forEach(b => b.onclick = (e) => _orgOpenMenu(e.currentTarget, _orgAll.find(o => o.id === +b.dataset.orgMenu)));
+}
+
+const _ORG_COLS = 'grid-template-columns:minmax(180px,1.4fr) minmax(220px,2fr) 88px 96px 108px;gap:14px';
+
+function _orgSection(label, fg, note, rows) {
+    const head = `<div style="display:grid;${_ORG_COLS};padding:10px 16px;border-bottom:1px solid var(--border,#2e3347);min-width:840px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted,#8b90a4)"><span>Organisation</span><span>Directory groups</span><span style="text-align:right">People</span><span style="text-align:right">Shares</span><span></span></div>`;
+    return `<div>
+      <div style="display:flex;align-items:center;gap:9px;margin-bottom:8px;padding:0 2px">
+        <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:${fg}">${escHtml(label)}</span>
+        <span style="font-size:11px;color:#6d7288;background:var(--surface2,#1a1d27);border:1px solid var(--border,#2e3347);border-radius:20px;padding:1px 8px">${rows.length}</span>
+        <div style="flex:1;height:1px;background:#22263a"></div>
+        <span style="font-size:11.5px;color:#6d7288">${escHtml(note)}</span>
+      </div>
+      <div style="background:var(--surface2,#1a1d27);border:1px solid var(--border,#2e3347);border-radius:12px;overflow-x:auto">${head}${rows.map((o, i) => _orgRow(o, i)).join('')}</div>
+    </div>`;
+}
+
+function _orgRow(o, i) {
+    const kind = _orgKind(o), groups = o.groups || [];
+    const badge = kind === 'bundle' ? ['BUNDLE', 'rgba(124,58,237,.16)', '#a78bfa']
+                : kind === 'internal' ? ['INTERNAL', 'rgba(139,144,164,.16)', '#8b90a4'] : null;
+    const sub = groups.length === 1 ? (o.share_count ? 'Single group' : 'Single group — no shares target it yet')
+              : `${groups.length} groups combined`;
+    const chipBg = kind === 'internal' ? 'rgba(139,144,164,.14)' : 'rgba(245,158,11,.14)';
+    const chipFg = kind === 'internal' ? '#8b90a4' : '#f59e0b';
+    const chips = (groups.length
+        ? groups.slice(0, 3).map(g => `<span style="font-size:11.5px;background:${chipBg};color:${chipFg};border-radius:20px;padding:2px 9px;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">${escHtml(g)}</span>`).join('')
+          + (groups.length > 3 ? `<span style="font-size:11.5px;color:#6d7288;padding:2px 4px">+${groups.length - 3} more</span>` : '')
+        : '<span style="font-size:11.5px;color:#6d7288">no groups yet</span>');
+    return `<div style="display:grid;${_ORG_COLS};align-items:center;padding:12px 16px;border-top:${i === 0 ? '0' : '1px solid #22263a'};min-width:840px">
+      <div style="min-width:0">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(o.name)}</span>
+          ${badge ? `<span style="flex:none;font-size:10.5px;font-weight:600;background:${badge[1]};color:${badge[2]};border-radius:5px;padding:2px 7px;letter-spacing:.02em">${badge[0]}</span>` : ''}
+        </div>
+        <div style="font-size:11.5px;color:#6d7288;margin-top:3px">${escHtml(sub)}</div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:5px;min-width:0">${chips}</div>
+      <span style="font-size:13px;color:#b9bed0;text-align:right;font-variant-numeric:tabular-nums">${o.people || 0}</span>
+      <span style="font-size:13px;color:${o.share_count ? '#22c55e' : '#6d7288'};text-align:right;font-variant-numeric:tabular-nums;font-weight:${o.share_count ? '600' : '400'}">${o.share_count || 0}</span>
+      <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px">
+        <button data-org-edit="${o.id}" data-org-name="${escHtml(o.name)}" style="background:#23273a;border:1px solid var(--border,#2e3347);color:var(--text,#e8eaf0);border-radius:7px;padding:6px 12px;font-size:12.5px;font-weight:500;cursor:pointer">Edit</button>
+        <button data-org-menu="${o.id}" title="More actions" style="background:transparent;border:1px solid var(--border,#2e3347);color:var(--muted,#8b90a4);border-radius:7px;width:28px;height:28px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none"><svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
+      </div>
+    </div>`;
+}
+
+function _orgOpenMenu(trigger, o) {
+    document.querySelectorAll('.org-menu-ov').forEach(m => m.remove());
+    if (!o) return;
+    const r = trigger.getBoundingClientRect();
+    const ov = document.createElement('div');
+    ov.className = 'org-menu-ov';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:1500';
+    const item = (a, color, label) => `<div data-a="${a}" style="padding:9px 12px;font-size:13px;color:${color};border-radius:7px;cursor:pointer">${label}</div>`;
+    const sharesItem = o.share_count ? `View ${o.share_count} share${o.share_count === 1 ? '' : 's'}…` : 'Create a share…';
+    ov.innerHTML = `<div style="position:absolute;left:${Math.round(r.right - 230)}px;top:${Math.round(r.bottom + 6)}px;background:var(--surface2,#1a1d27);border:1px solid var(--border,#2e3347);border-radius:10px;padding:5px;min-width:230px;box-shadow:0 18px 44px rgba(0,0,0,.55)">
+        ${item('edit', 'var(--text,#e8eaf0)', 'Edit groups…')}
+        ${item('shares', 'var(--text,#e8eaf0)', sharesItem)}
+        <div style="height:1px;background:var(--border,#2e3347);margin:5px 8px"></div>
+        ${o.share_count
+          ? `<div style="padding:8px 12px 9px;font-size:12px;color:#6d7288;line-height:1.5">Can’t delete — ${o.share_count} share${o.share_count === 1 ? '' : 's'} target it. Unpublish those first.</div>`
+          : item('delete', '#ef4444', 'Delete organisation…')}
+      </div>`;
+    document.body.appendChild(ov);
+    ov.querySelectorAll('[data-a]').forEach(d => {
+        d.onmouseenter = () => { d.style.background = d.dataset.a === 'delete' ? 'rgba(239,68,68,.12)' : '#23273a'; };
+        d.onmouseleave = () => { d.style.background = 'transparent'; };
+    });
+    ov.onclick = (e) => {
+        const a = e.target.closest('[data-a]');
+        ov.remove();
+        if (!a) return;
+        if (a.dataset.a === 'edit') openOrgModal(o.id, o.name);
+        else if (a.dataset.a === 'delete') deleteOrg(o.id, o.name);
+        else if (a.dataset.a === 'shares') { o.share_count ? showSection('shares') : openNewShareModal(); }
+    };
+}
+
+async function openOrgModal(id, name) {
+    let dir = { groups: [], group_members: {} };
+    try { const r = await fetch('/api/principals'); if (r.ok) dir = await r.json(); } catch {}
+    let preset = [];
+    if (id) { try { const d = await (await fetch('/api/orgs')).json(); const o = (d.orgs || []).find(x => x.id === id); preset = (o && o.groups) || []; } catch {} }
+    const { m, close } = _nsModal(`
+      <div class="sh-hd"><h3>${id ? 'Edit organisation' : 'New organisation'}</h3><button class="sh-x modal-close-btn">×</button></div>
+      <div class="sh-body">
+        <label class="sh-lab">Name</label>
+        <input class="sh-inp" id="org-name" value="${escHtml(name || '')}" placeholder="e.g. Thales" ${id ? 'disabled' : ''}/>
+        <label class="sh-lab" style="margin-top:12px">Directory groups in this organisation</label>
+        <div id="org-groups"></div>
+        <div class="sh-note" id="org-msg" style="display:none;color:var(--danger)"></div>
+      </div>
+      <div class="sh-foot">
+        <button class="btn btn-secondary modal-close-btn">Cancel</button>
+        <button class="btn btn-primary" id="org-save">${id ? 'Save' : 'Create'}</button>
+      </div>`, 560);
+    m.querySelector('.modal-content')?.classList.add('sh');
+    const pick = initDirShuttle('org-groups', { groups: dir.groups, group_members: dir.group_members, groupsOnly: true });
+    if (id && preset.length && pick) pick.preset([], preset);
+    m.querySelector('#org-save').onclick = async () => {
+        const msg = m.querySelector('#org-msg');
+        const fd = new FormData(); fd.append('csrf_token', getCookie('fex_csrf'));
+        fd.append('groups', pick.groups().join(','));
+        let url;
+        if (id) { url = `/action/org/${id}/groups`; }
+        else {
+            const nm = m.querySelector('#org-name').value.trim();
+            if (!nm) { msg.style.display = ''; msg.textContent = 'A name is required.'; return; }
+            fd.append('name', nm); url = '/action/org/new';
+        }
+        let ok = false, d = {};
+        try { const res = await fetch(url, { method: 'POST', body: fd }); d = await res.json().catch(() => ({})); ok = res.ok; } catch {}
+        if (ok) { close(); showToast(id ? '✅ Organisation updated' : '✅ Organisation created'); loadOrgs(); }
+        else { msg.style.display = ''; msg.textContent = d.detail || 'Save failed.'; }
+    };
+}
+
+async function deleteOrg(id, name) {
+    if (!confirm(`Delete organisation “${name}”?`)) return;
+    const fd = new FormData(); fd.append('csrf_token', getCookie('fex_csrf'));
+    let ok = false, d = {};
+    try { const res = await fetch(`/action/org/${id}/delete`, { method: 'POST', body: fd }); d = await res.json().catch(() => ({})); ok = res.ok; } catch {}
+    if (ok) { showToast('Organisation deleted'); loadOrgs(); }
+    else { showToast(d.detail || 'Delete failed', 'error'); }
+}
+
 async function loadShares() {
     const groupsEl = document.getElementById('shl-groups');
     if (!groupsEl) return;
     if (!(_sharesCache || []).length) groupsEl.innerHTML = '<div class="shl-empty"><div class="loader"></div></div>';
-    try { _sharesCache = (await (await fetch('/api/shares')).json()).shares || []; }
+    try {
+        const [sh, og] = await Promise.all([
+            (await fetch('/api/shares')).json(),
+            fetch('/api/orgs').then(r => r.ok ? r.json() : { orgs: [] }).catch(() => ({ orgs: [] })),
+        ]);
+        _sharesCache = sh.shares || [];
+        _orgNames = {}; (og.orgs || []).forEach(o => { _orgNames[o.id] = o.name; });
+    }
     catch { groupsEl.innerHTML = '<div class="shl-empty">Failed to load.</div>'; return; }
     _shRenderTiles();
     if (!_shToolbarWired) {
@@ -274,11 +511,14 @@ async function _shRenderTiles() {
     const el = document.getElementById('shl-tiles'); if (!el) return;
     const shares = _sharesCache || [];
     const expiring = shares.filter(n => (n.active_links || 0) > 0 && (() => { const d = _shDaysLeft(n); return d != null && d <= 2; })()).length;
-    let reqPending = 0, reqOldestDays = null;
-    try { const r = await (await fetch('/api/share-requests')).json();
-        const rows = (r.requests || r || []).filter(x => x.status === 'pending'); reqPending = rows.length;
-        const ts = rows.map(x => x.created_at ? new Date(x.created_at).getTime() : null).filter(Boolean);
-        if (ts.length) reqOldestDays = Math.floor((Date.now() - Math.min(...ts)) / 86400000);
+    let reqPending = 0, reqOldestDays = null, showShreq = true;
+    try { const rr = await fetch('/api/share-requests');
+        if (rr.status === 403) { showShreq = false; }   // feature disabled -> drop the tile
+        else { const r = await rr.json();
+            const rows = (r.requests || r || []).filter(x => x.status === 'pending'); reqPending = rows.length;
+            const ts = rows.map(x => x.created_at ? new Date(x.created_at).getTime() : null).filter(Boolean);
+            if (ts.length) reqOldestDays = Math.floor((Date.now() - Math.min(...ts)) / 86400000);
+        }
     } catch {}
     let upPending = 0, upBlocked = 0;
     try { const u = await (await fetch('/api/uploads')).json();
@@ -294,9 +534,9 @@ async function _shRenderTiles() {
         tile('expiring', 'clock', 'rgba(245,158,11,.14)', '#f59e0b',
             expiring ? `${expiring} share${expiring === 1 ? '' : 's'} expire within 48h` : 'No shares expiring soon',
             'Re-publish before partners lose access') +
-        tile('shrequests', 'chat', 'rgba(79,142,247,.14)', '#4f8ef7',
+        (showShreq ? tile('shrequests', 'chat', 'rgba(79,142,247,.14)', '#4f8ef7',
             reqPending ? `${reqPending} share request${reqPending === 1 ? '' : 's'} waiting` : 'No share requests waiting',
-            reqPending && reqOldestDays != null ? `Oldest submitted ${reqOldestDays === 0 ? 'today' : reqOldestDays + ' day' + (reqOldestDays === 1 ? '' : 's') + ' ago'}` : 'Nothing to review') +
+            reqPending && reqOldestDays != null ? `Oldest submitted ${reqOldestDays === 0 ? 'today' : reqOldestDays + ' day' + (reqOldestDays === 1 ? '' : 's') + ' ago'}` : 'Nothing to review') : '') +
         tile('approvals', 'shield', 'rgba(34,197,94,.14)', '#22c55e',
             upPending ? `${upPending} upload${upPending === 1 ? '' : 's'} awaiting approval` : 'No uploads awaiting approval',
             upBlocked ? `${upBlocked} other${upBlocked === 1 ? ' was' : 's were'} blocked by the scanner` : 'Contributions land here for review');
@@ -364,10 +604,15 @@ function _shRowHtml(n) {
     const pub = (n.active_links || 0) > 0, sel = _shSel.has(String(n.id));
     const warn = (n.webdav_auth_mode || 'sssd') === 'off' && (n.https_auth_mode || 'off') === 'off';
     const d = _shDaysLeft(n), soon = pub && d != null && d <= 2;
-    const chips = [
-        ...(n.recipient_users || []).map(u => ({ label: u, cls: 'user', icon: SHL_ICON_USER })),
-        ...(n.recipient_groups || []).map(g => ({ label: g, cls: 'group', icon: SHL_ICON_GROUP })),
-    ].map(c => `<span class="shl-chip ${c.cls}"><svg width="10" height="10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="${c.icon}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>${escHtml(c.label)}</span>`).join('') || '<span class="shl-chip user" style="opacity:.6">—</span>';
+    // Shares target organisations — show org-name chips (fall back to the derived groups for any
+    // legacy/quick share that has none).
+    const chips = ((n.recipient_orgs || []).length
+        ? (n.recipient_orgs || []).map(oid => ({ label: _orgNames[oid] || ('org #' + oid), cls: 'group', icon: SHL_ICON_GROUP }))
+        : [
+            ...(n.recipient_users || []).map(u => ({ label: u, cls: 'user', icon: SHL_ICON_USER })),
+            ...(n.recipient_groups || []).map(g => ({ label: g, cls: 'group', icon: SHL_ICON_GROUP })),
+          ]
+    ).map(c => `<span class="shl-chip ${c.cls}"><svg width="10" height="10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="${c.icon}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>${escHtml(c.label)}</span>`).join('') || '<span class="shl-chip user" style="opacity:.6">—</span>';
     const barW = d == null ? 0 : Math.max(4, Math.min(100, Math.round((d / 7) * 100)));
     const barFg = soon ? '#f59e0b' : '#22c55e';
     const statusBlock = pub
@@ -712,12 +957,15 @@ function initDirShuttle(mountId, opts) {
     };
     const sel  = { user: new Set(), group: new Set() };
     const groupMembers = (opts && opts.group_members) || {};   // group name -> [member usernames]
+    // groupsOnly: render just the Groups row (used by the Organisations editor).
+    const kinds = (opts && opts.groupsOnly) ? ['group'] : ['user', 'group'];
+    const hasUser = kinds.includes('user');
     const icon = k => k === 'user'
         ? `<svg width="13" height="13" fill="none" stroke="#4f8ef7" viewBox="0 0 24 24" style="flex:none"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
         : `<svg width="13" height="13" fill="none" stroke="#f59e0b" viewBox="0 0 24 24" style="flex:none"><path d="M17 21v-2a4 4 0 0 0-3-3.87M9 21v-2a4 4 0 0 1 3-3.87M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M17 11a3 3 0 1 0 0-6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     const memCount = (k, n) => k === 'group' ? `<span class="sh-crumb" style="flex:none">${(groupMembers[n] || []).length} members</span>` : '';
     const noun = k => k === 'user' ? 'people' : 'groups';
-    mount.innerHTML = ['user', 'group'].map(k => `
+    mount.innerHTML = kinds.map(k => `
       <div class="sh-shut-grp">
         <div class="sh-lab">${k === 'user' ? 'People' : 'Groups'}</div>
         <div class="sh-shut">
@@ -740,23 +988,73 @@ function initDirShuttle(mountId, opts) {
         availEl.innerHTML = avail.length
             ? avail.map(n => `<div class="sh-row sh-shut-row" data-n="${escHtml(n)}">${icon(k)}<span class="sh-nm">${escHtml(n)}${covered.has(n) ? ` <span style="font-size:10px;color:var(--muted)">(in ${escHtml(covered.get(n))})</span>` : ''}</span>${memCount(k, n)}<span class="sh-mv">＋</span></div>`).join('')
             : '<div class="sh-empty">No match.</div>';
-        availEl.querySelectorAll('.sh-shut-row').forEach(r => r.onclick = () => { sel[k].add(r.dataset.n); renderKind(k); if (k === 'group') renderKind('user'); });
+        availEl.querySelectorAll('.sh-shut-row').forEach(r => r.onclick = () => { sel[k].add(r.dataset.n); renderKind(k); if (k === 'group' && hasUser) renderKind('user'); });
         const chosen = [...sel[k]];
         const implied = k === 'user' ? [...covered.entries()].filter(([u]) => !sel.user.has(u)).sort((a, b) => a[0].localeCompare(b[0])) : [];
         let selHtml = chosen.map(n => `<div class="sh-row sh-shut-row" data-n="${escHtml(n)}">${icon(k)}<span class="sh-nm">${escHtml(n)}</span>${memCount(k, n)}<span class="sh-mv" style="color:var(--danger)">×</span></div>`).join('');
         selHtml += implied.map(([u, g]) => `<div class="sh-row" title="Included because you selected the group “${escHtml(g)}”" style="opacity:.5;cursor:default">${icon('user')}<span class="sh-nm">${escHtml(u)}</span><span class="sh-mv" style="font-size:10px;color:var(--muted)">via ${escHtml(g)}</span></div>`).join('');
         selEl.innerHTML = (chosen.length || implied.length) ? selHtml : '<div class="sh-empty">None yet.</div>';
-        selEl.querySelectorAll('.sh-shut-row[data-n]').forEach(r => r.onclick = () => { sel[k].delete(r.dataset.n); renderKind(k); if (k === 'group') renderKind('user'); });
+        selEl.querySelectorAll('.sh-shut-row[data-n]').forEach(r => r.onclick = () => { sel[k].delete(r.dataset.n); renderKind(k); if (k === 'group' && hasUser) renderKind('user'); });
         cntEl.textContent = (k === 'user' && implied.length)
             ? `${chosen.length} + ${implied.length} via groups`
             : (chosen.length ? String(chosen.length) : '');
     }
     mount.querySelectorAll('.sh-shut-search').forEach(s => s.addEventListener('input', () => renderKind(s.dataset.k)));
-    renderKind('user'); renderKind('group');
+    kinds.forEach(renderKind);
     return {
         users:  () => [...sel.user],
         groups: () => [...sel.group],
         preset: (u, g) => { (u || []).forEach(n => sel.user.add((n || '').toLowerCase())); (g || []).forEach(n => sel.group.add(n)); renderKind('user'); renderKind('group'); },
+    };
+}
+
+// Organisation multi-select for the share editor. Shares now target ORGANISATIONS, not raw
+// users/groups — an org's member groups are what actually get ACL'd (resolved server-side, so the
+// same org can be re-edited later to grow/shrink every share targeting it). Returns
+// {selected() -> [ids], count(), preset(ids), onChange(fn)}.
+function initOrgSelect(mountId, orgs, presetIds) {
+    _ensureShareCss();
+    const mount = document.getElementById(mountId);
+    if (!mount) return null;
+    const sel = new Set((presetIds || []).map(Number));
+    const all = (orgs || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+    let onChange = null;
+    mount.innerHTML = `<div class="sh-shut-grp">
+        <div class="sh-lab">Organisations <span class="sh-crumb" data-count></span></div>
+        <input class="sh-shut-search" placeholder="Search organisations…"/>
+        <div class="sh-pane-body" data-side="orglist" style="max-height:340px;margin-top:8px"></div></div>`;
+    function render() {
+        const q = (mount.querySelector('.sh-shut-search').value || '').trim().toLowerCase();
+        const list = mount.querySelector('[data-side="orglist"]');
+        const shown = all.filter(o => !q || o.name.toLowerCase().includes(q)
+            || (o.groups || []).some(g => g.toLowerCase().includes(q)));
+        list.innerHTML = shown.length ? shown.map(o => {
+            const on = sel.has(Number(o.id));
+            const chips = (o.groups || []).length
+                ? (o.groups || []).map(g => `<span class="sh-crumb" style="flex:none">${escHtml(g)}</span>`).join('')
+                : '<span class="sh-crumb" style="flex:none;color:var(--danger)">no groups yet</span>';
+            return `<div class="sh-row sh-shut-row" data-id="${o.id}" style="align-items:flex-start;gap:10px;padding:9px 11px${on ? ';border-color:var(--accent);background:rgba(79,142,247,.08)' : ''}">
+                <span style="flex:none;margin-top:1px;width:16px;height:16px;border-radius:5px;border:1.5px solid ${on ? 'var(--accent)' : 'var(--border)'};display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;line-height:1;background:${on ? 'var(--accent)' : 'transparent'}">${on ? '✓' : ''}</span>
+                <div style="flex:1;min-width:0">
+                    <div style="font-weight:600;font-size:13px">${escHtml(o.name)}</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:5px">${chips}</div>
+                </div></div>`;
+        }).join('') : '<div class="sh-empty">No organisations. Create one in the Organisations menu.</div>';
+        list.querySelectorAll('.sh-shut-row').forEach(r => r.onclick = () => {
+            const id = Number(r.dataset.id);
+            sel.has(id) ? sel.delete(id) : sel.add(id);
+            render(); if (onChange) onChange();
+        });
+        const cnt = mount.querySelector('[data-count]');
+        cnt.textContent = sel.size ? String(sel.size) : '';
+    }
+    mount.querySelector('.sh-shut-search').addEventListener('input', render);
+    render();
+    return {
+        selected: () => [...sel],
+        count: () => sel.size,
+        preset: (ids) => { (ids || []).forEach(i => sel.add(Number(i))); render(); },
+        onChange: (fn) => { onChange = fn; },
     };
 }
 
@@ -881,6 +1179,7 @@ function initDirPicker(boxId, hiddenId, kind, options) {
 // Cache of the last-loaded shares list (so the edit modal can read a share's current
 // WebDAV auth mode without a refetch).
 let _sharesCache = [];
+let _orgNames = {};   // org id -> name, for share-list recipient chips
 
 // Per-share WebDAV auth choices. Native mounts (Finder/Explorer) can't do OAuth2, so a
 // share picks how recipients authenticate: their directory password (SSSD), or a random
@@ -900,6 +1199,16 @@ const _HTTPS_OPTS = [
     ['app_password:shared',        'TransferHUB password · shared',        'One secret for CLI downloads — every recipient can reveal it.'],
     ['app_password:per_recipient', 'TransferHUB password · per recipient',  'Each recipient generates their own — revocable one at a time.'],
 ];
+// SFTP / SCP / rsync (SSH) is a connection like WebDAV/HTTPS, but only Off / Directory sign-in for
+// now (no app-password over SSH yet). Rendered as the same radio cards for a consistent layout.
+const _SFTP_OPTS = [
+    ['off',                        'Off',                                   'No SFTP / SCP / rsync access for this share.'],
+    ['sssd',                       'Directory sign-in',                    'Recipients pull it over SSH with their AD/LDAP password. Download-only.'],
+];
+// Deployment capabilities from /api/files (cached at init). app_passwords_enabled=false hides the
+// TransferHUB (app-password) auth modes — a per-deployment flag, like share requests.
+let _caps = {};
+function _appPwEnabled() { return _caps.app_passwords_enabled !== false; }
 function _authCardsHtml(name, opts, current) {
     return `<div class="auth-cards" data-name="${name}">` + opts.map(([v, t, c]) =>
         `<label class="auth-card${v === current ? ' on' : ''}">
@@ -908,8 +1217,15 @@ function _authCardsHtml(name, opts, current) {
            <span class="auth-card-b"><span class="auth-card-t">${escHtml(t)}</span><span class="auth-card-c">${escHtml(c)}</span></span>
          </label>`).join('') + `</div>`;
 }
-function _wdavSelectHtml(id, current = 'sssd') { return _authCardsHtml(id, _WDAV_OPTS, current); }
-function _httpsSelectHtml(id, current = 'off') { return _authCardsHtml(id, _HTTPS_OPTS, current); }
+// Drop the app-password options when the deployment flag is off — but always keep whatever is
+// CURRENTLY selected, so editing an existing app-password share still shows its mode.
+function _authOpts(opts, current) {
+    return _appPwEnabled() ? opts
+        : opts.filter(o => !o[0].startsWith('app_password') || o[0] === current);
+}
+function _wdavSelectHtml(id, current = 'sssd') { return _authCardsHtml(id, _authOpts(_WDAV_OPTS, current), current); }
+function _httpsSelectHtml(id, current = 'off') { return _authCardsHtml(id, _authOpts(_HTTPS_OPTS, current), current); }
+function _sftpSelectHtml(id, current = 'off') { return _authCardsHtml(id, _SFTP_OPTS, current); }
 function _parseWdav(val) {
     const [mode, scope] = (val || 'sssd').split(':');
     return { mode: mode || 'sssd', scope: scope || '' };
@@ -1003,13 +1319,14 @@ async function openNewShareModal(prefill) {
             <div id="nsn-path" class="sh-loc" style="margin-top:-4px"></div>
             <div class="sh-tabs">
               <button class="sh-tab active" data-tab="recip">Recipients<span class="sh-tab-b" id="nsn-recip-count"></span></button>
-              <button class="sh-tab" data-tab="auth">Authentication</button>
+              <button class="sh-tab" data-tab="auth">Settings</button>
             </div>
             <div class="sh-tabpanel" data-panel="recip">
                 <div id="nsn-recip"></div></div>
             <div class="sh-tabpanel" data-panel="auth" hidden>
                 <div class="sh-note" style="margin-bottom:14px">The browser portal always uses single sign-on. These settings only change how a recipient proves who they are from a <b style="color:#b9bed0;font-weight:600">mount</b> or the <b style="color:#b9bed0;font-weight:600">command line</b> — the login is always their directory username.</div>
-                <div class="auth-2col">
+                <div class="sh-lab" style="margin-bottom:6px">Connections — how recipients reach the share outside the browser</div>
+                <div class="auth-cols">
                   <div class="auth-box">
                     <div class="auth-box-hd"><svg width="15" height="15" fill="none" stroke="#8b90a4" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" rx="2" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" stroke-width="2"/></svg> WebDAV (mount)</div>
                     ${_wdavSelectHtml('nsn-wdav')}
@@ -1018,10 +1335,14 @@ async function openNewShareModal(prefill) {
                     <div class="auth-box-hd"><svg width="15" height="15" fill="none" stroke="#8b90a4" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-width="2"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18" stroke-width="2"/></svg> HTTPS download (CLI)</div>
                     ${_httpsSelectHtml('nsn-https')}
                   </div>
+                  <div class="auth-box">
+                    <div class="auth-box-hd"><svg width="15" height="15" fill="none" stroke="#8b90a4" viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> SFTP / SCP / rsync</div>
+                    ${_sftpSelectHtml('nsn-sftp')}
+                  </div>
                 </div>
                 <div id="nsn-auth-warn" class="auth-warn" style="display:none;margin-top:14px">
                   <svg width="16" height="16" fill="none" stroke="#f59e0b" viewBox="0 0 24 24" style="flex:none;margin-top:1px"><path d="M12 9v4M12 17h.01M10.3 3.9L2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <div><b>Portal-only share.</b> Both channels are off, so recipients can browse and download in the web portal but cannot mount the share or pull it with <code style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:#e8eaf0">curl</code>.</div>
+                  <div><b>Portal-only share.</b> Every connection is off, so recipients can browse and download in the web portal but cannot mount the share, pull it with <code style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:#e8eaf0">curl</code>, or use SFTP.</div>
                 </div>
                 <div class="auth-box" style="margin-top:14px">
                   <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
@@ -1030,7 +1351,7 @@ async function openNewShareModal(prefill) {
                         <button type="button" data-v="ro" class="on">Read-only</button>
                         <button type="button" data-v="rw">Read-write</button>
                     </div>
-                    <div style="flex:1;min-width:220px;font-size:11.5px;color:var(--muted);line-height:1.5">Recipients can contribute files. Every upload is quarantined off the share, AV-scanned, and held until an internal reviewer approves it. Add-only — a colliding name is refused, never overwritten.</div>
+                    <div style="flex:1;min-width:220px;font-size:11.5px;color:var(--muted);line-height:1.5">Recipients can contribute files into the share's <b style="color:#b9bed0;font-weight:600">incoming/</b> folder (the only writable spot). Every upload is quarantined off the share, AV-scanned, and held until an internal reviewer approves it. Add-only — a colliding name is refused, never overwritten.</div>
                   </div>
                 </div></div>
             <div id="nsn-err" class="sh-msg" style="color:var(--danger);display:none"></div>
@@ -1045,22 +1366,23 @@ async function openNewShareModal(prefill) {
         m.querySelectorAll('.sh-tabpanel').forEach(p => p.hidden = p.dataset.panel !== t.dataset.tab);
     });
 
-    // Recipient pickers: PRE-LOAD real principals from the directory (SSSD/NSS via the lister).
-    let dir = { users: [], groups: [] };
-    try { const r = await fetch('/api/principals'); if (r.ok) dir = await r.json(); } catch {}
-    const recip = initDirShuttle('nsn-recip', dir);
+    // Recipients are ORGANISATIONS — pick from the ones a curator has defined (their member groups are
+    // what actually gets ACL'd, resolved server-side).
+    let orgs = [];
+    try { const r = await fetch('/api/orgs'); if (r.ok) orgs = (await r.json()).orgs || []; } catch {}
+    const recip = initOrgSelect('nsn-recip', orgs, []);
     const nsnCount = () => { const b = m.querySelector('#nsn-recip-count');
-        const n = recip ? recip.users().length + recip.groups().length : 0;
+        const n = recip ? recip.count() : 0;
         b.textContent = n || ''; b.style.display = n ? '' : 'none'; };
+    recip && recip.onChange(nsnCount);
     nsnCount();
-    m.querySelectorAll('.sh-tab').forEach(t => t.addEventListener('click', nsnCount));
 
     // Pre-fill from a 3P new-share request: name + recipients (+ read-write); files are staged into
     // the editor that opens right after creation (the create step itself doesn't add files).
     if (prefill) {
         if (prefill.new_share && prefill.new_share.name) m.querySelector('#nsn-name').value = prefill.new_share.name;
-        const rc = prefill.recipients || {};
-        recip && recip.preset([...(rc.add_users || [])], [...(rc.add_groups || [])]); nsnCount();
+        // Recipients now come from Organisations, which don't map from a request's raw groups — the
+        // curator picks the target org(s) below. (New-share requests are a legacy/optional path.)
         if (prefill.enable_uploads) _segSet(m.querySelector('#nsn-access'), 'rw');
         const req = prefill.request, files = prefill.add_files || [];
         if (req) {
@@ -1076,12 +1398,14 @@ async function openNewShareModal(prefill) {
     }
     // Warn when both non-browser channels are Off (portal-only share).
     const nsnAuthWarn = () => {
-        const both = _parseWdav(_authGet(m, 'nsn-wdav')).mode === 'off'
-                  && _parseWdav(_authGet(m, 'nsn-https')).mode === 'off';
-        m.querySelector('#nsn-auth-warn').style.display = both ? 'flex' : 'none';
+        const allOff = _parseWdav(_authGet(m, 'nsn-wdav')).mode === 'off'
+                    && _parseWdav(_authGet(m, 'nsn-https')).mode === 'off'
+                    && _authGet(m, 'nsn-sftp') === 'off';
+        m.querySelector('#nsn-auth-warn').style.display = allOff ? 'flex' : 'none';
     };
     _authWire(m, 'nsn-wdav', nsnAuthWarn);
     _authWire(m, 'nsn-https', nsnAuthWarn);
+    _authWire(m, 'nsn-sftp', nsnAuthWarn);
     _segWire(m.querySelector('#nsn-access'));
     nsnAuthWarn();
 
@@ -1103,19 +1427,20 @@ async function openNewShareModal(prefill) {
     const err = m.querySelector('#nsn-err');
     m.querySelector('#nsn-submit').onclick = async () => {
         const name = m.querySelector('#nsn-name').value.trim();
-        const u = recip.users().join(','), g = recip.groups().join(',');
+        const orgIds = recip.selected();
         if (!name) { err.textContent = 'Enter a share name.'; err.style.display = 'block'; return; }
-        if (!u && !g) { err.textContent = 'Add at least one recipient (person or group).'; err.style.display = 'block'; return; }
+        if (!orgIds.length) { err.textContent = 'Add at least one organisation.'; err.style.display = 'block'; return; }
         const wd = _parseWdav(_authGet(m, 'nsn-wdav'));
         const hd = _parseWdav(_authGet(m, 'nsn-https'));   // reuse: 'off'/'sssd'/'app_password'+scope
         const fd = new FormData();
-        fd.append('name', name); fd.append('recipient_users', u); fd.append('recipient_groups', g);
+        fd.append('name', name); fd.append('recipient_orgs', orgIds.join(','));
         fd.append('volume', volSel.value || '');
         fd.append('webdav_auth_mode', wd.mode);
         if (wd.scope) fd.append('webdav_pw_scope', wd.scope);
         fd.append('https_auth_mode', hd.mode);
         if (hd.scope) fd.append('https_pw_scope', hd.scope);
         fd.append('access_mode', m.querySelector('#nsn-access').dataset.v || 'ro');
+        fd.append('sftp_auth_mode', _authGet(m, 'nsn-sftp') || 'off');
         fd.append('csrf_token', getCookie('fex_csrf'));
         const res = await fetch('/action/share/new', { method: 'POST', body: fd });
         const d = await res.json().catch(() => ({}));
@@ -1183,7 +1508,7 @@ async function openShareEditModal(id, name, prefill) {
           <div class="sh-tabs">
             <button class="sh-tab active" data-tab="files">Files</button>
             <button class="sh-tab" data-tab="recip">Recipients<span class="sh-tab-b" id="se-recip-count"></span></button>
-            <button class="sh-tab" data-tab="access">Authentication</button>
+            <button class="sh-tab" data-tab="access">Settings</button>
           </div>
           <div class="sh-tabpanel" data-panel="files">
             <div style="display:flex;align-items:flex-start;gap:10px;background:rgba(79,142,247,.07);border:1px solid rgba(79,142,247,.25);border-radius:10px;padding:10px 13px;margin-bottom:14px;font-size:12.5px;line-height:1.5;color:#b9bed0">
@@ -1233,7 +1558,8 @@ async function openShareEditModal(id, name, prefill) {
           </div>
           <div class="sh-tabpanel" data-panel="access" hidden>
             <div class="sh-note" style="margin-bottom:14px">The browser portal always uses single sign-on. These settings only change how a recipient proves who they are from a <b style="color:#b9bed0;font-weight:600">mount</b> or the <b style="color:#b9bed0;font-weight:600">command line</b> — the login is always their directory username.</div>
-            <div class="auth-2col">
+            <div class="sh-lab" style="margin-bottom:6px">Connections — how recipients reach the share outside the browser</div>
+            <div class="auth-cols">
               <div class="auth-box">
                 <div class="auth-box-hd"><svg width="15" height="15" fill="none" stroke="#8b90a4" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" rx="2" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" stroke-width="2"/></svg> WebDAV (mount)</div>
                 ${_wdavSelectHtml('se-wdav')}
@@ -1242,10 +1568,14 @@ async function openShareEditModal(id, name, prefill) {
                 <div class="auth-box-hd"><svg width="15" height="15" fill="none" stroke="#8b90a4" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-width="2"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18" stroke-width="2"/></svg> HTTPS download (CLI)</div>
                 ${_httpsSelectHtml('se-https')}
               </div>
+              <div class="auth-box">
+                <div class="auth-box-hd"><svg width="15" height="15" fill="none" stroke="#8b90a4" viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> SFTP / SCP / rsync</div>
+                ${_sftpSelectHtml('se-sftp')}
+              </div>
             </div>
             <div id="se-auth-warn" class="auth-warn" style="display:none;margin-top:14px">
               <svg width="16" height="16" fill="none" stroke="#f59e0b" viewBox="0 0 24 24" style="flex:none;margin-top:1px"><path d="M12 9v4M12 17h.01M10.3 3.9L2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <div><b>Portal-only share.</b> Both channels are off, so recipients can browse and download in the web portal but cannot mount the share or pull it with <code style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:#e8eaf0">curl</code>. That's a legitimate choice — this flag just makes sure it was intentional.</div>
+              <div><b>Portal-only share.</b> Every connection is off, so recipients can browse and download in the web portal but cannot mount the share, pull it with <code style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:#e8eaf0">curl</code>, or use SFTP. That's a legitimate choice — this flag just makes sure it was intentional.</div>
             </div>
             <div id="se-wdav-shared" class="auth-box" style="margin-top:14px;display:none">
               <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
@@ -1266,13 +1596,14 @@ async function openShareEditModal(id, name, prefill) {
                   <button type="button" data-v="ro" class="on">Read-only</button>
                   <button type="button" data-v="rw">Read-write</button>
                 </div>
-                <div style="flex:1;min-width:220px;font-size:11.5px;color:var(--muted);line-height:1.5">Recipients can contribute files. Every upload is quarantined off the share, AV-scanned, and held until an internal reviewer approves it. Add-only — a colliding name is refused, never overwritten.</div>
+                <div style="flex:1;min-width:220px;font-size:11.5px;color:var(--muted);line-height:1.5">Recipients can contribute files into the share's <b style="color:#b9bed0;font-weight:600">incoming/</b> folder (the only writable spot). Every upload is quarantined off the share, AV-scanned, and held until an internal reviewer approves it. Add-only — a colliding name is refused, never overwritten.</div>
               </div>
             </div>
           </div>
         </div>
         <div class="sh-foot">
           <span id="se-foot-hint" class="sh-msg" style="color:var(--muted);flex:1;min-width:0"></span>
+          <span id="se-wdav-msg" class="sh-msg" style="color:var(--muted);flex:none;align-self:center"></span>
           <div style="display:flex;gap:10px;flex:none">
             <button class="btn btn-secondary" id="se-send" style="display:inline-flex;align-items:center;gap:7px"><svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" stroke-width="2" stroke-linecap="round"/></svg>Publish…</button>
             <button class="btn btn-secondary" id="se-unpub" style="display:none" title="Pull this share back to Draft — recipients lose access immediately; hardlinks are kept">Unpublish…</button>
@@ -1294,8 +1625,8 @@ async function openShareEditModal(id, name, prefill) {
     const csrf = () => getCookie('fex_csrf');
     const flat = () => m.querySelector('input[name="se-struct"]:checked').value === 'flatten';
 
-    let dir = { users: [], groups: [] };
-    try { const r = await fetch('/api/principals'); if (r.ok) dir = await r.json(); } catch {}
+    let orgs = [];
+    try { const r = await fetch('/api/orgs'); if (r.ok) orgs = (await r.json()).orgs || []; } catch {}
     // Tab-aware footer: Files → Publish… + Apply changes; Recipients → Save recipients; Auth → Save authentication.
     const syncFooter = tab => {
         const files = tab === 'files';
@@ -1319,7 +1650,7 @@ async function openShareEditModal(id, name, prefill) {
         syncFooter(t.dataset.tab);
     });
     const setRecipCount = () => { const b = m.querySelector('#se-recip-count');
-        const n = recip ? recip.users().length + recip.groups().length : 0;
+        const n = recip ? recip.count() : 0;
         b.textContent = n || ''; b.style.display = n ? '' : 'none'; };
 
     // ── Access tab: WebDAV auth mode ───────────────────────────────────────
@@ -1327,6 +1658,7 @@ async function openShareEditModal(id, name, prefill) {
         const cur   = _sharesCache.find(s => String(s.id) === String(id)) || {};
         _authSet(m, 'se-wdav',  _wdavCurrentValue(cur.webdav_auth_mode || 'sssd', cur.webdav_pw_scope));
         _authSet(m, 'se-https', _httpsCurrentValue(cur.https_auth_mode || 'off', cur.https_pw_scope));
+        _authSet(m, 'se-sftp',  cur.sftp_auth_mode === 'sssd' ? 'sssd' : 'off');
         const asel  = m.querySelector('#se-access');
         _segWire(asel); _segSet(asel, cur.access_mode === 'rw' ? 'rw' : 'ro');
         const shared  = m.querySelector('#se-wdav-shared');
@@ -1340,7 +1672,8 @@ async function openShareEditModal(id, name, prefill) {
             const anyPeruser = (w.mode === 'app_password' && w.scope === 'per_recipient') || (h.mode === 'app_password' && h.scope === 'per_recipient');
             shared.style.display  = anyShared  ? 'block' : 'none';
             peruser.style.display = anyPeruser ? 'block' : 'none';
-            authWarnEl.style.display = (w.mode === 'off' && h.mode === 'off') ? 'flex' : 'none';
+            const sftpOff = (_authGet(m, 'se-sftp') || 'off') === 'off';
+            authWarnEl.style.display = (w.mode === 'off' && h.mode === 'off' && sftpOff) ? 'flex' : 'none';
             if (anyShared) loadSharedSecret();
         };
         // Reveal the current shared secret inline (fetched once when a shared channel is first shown).
@@ -1353,7 +1686,8 @@ async function openShareEditModal(id, name, prefill) {
         const shpwInp = m.querySelector('#se-shpw-val'), shpwEye = m.querySelector('#se-shpw-eye'), shpwCopy = m.querySelector('#se-shpw-copy');
         if (shpwEye) shpwEye.onclick = () => { const showing = shpwInp.type === 'text'; shpwInp.type = showing ? 'password' : 'text'; shpwEye.textContent = showing ? 'Show' : 'Hide'; };
         if (shpwCopy) shpwCopy.onclick = () => { navigator.clipboard.writeText(shpwInp.value).catch(() => {}); shpwCopy.textContent = 'Copied ✓'; setTimeout(() => { shpwCopy.textContent = 'Copy'; }, 1200); };
-        _authWire(m, 'se-wdav', reflect); _authWire(m, 'se-https', reflect); reflect();
+        _authWire(m, 'se-wdav', reflect); _authWire(m, 'se-https', reflect); _authWire(m, 'se-sftp', reflect); reflect();
+        const setMsg = (t) => { const el = m.querySelector('#se-wdav-msg'); if (el) el.textContent = t; };
         m.querySelector('#se-wdav-save').onclick = async () => {
             const w = _parseWdav(_authGet(m, 'se-wdav')), h = _parseWdav(_authGet(m, 'se-https'));
             const fd = new FormData();
@@ -1361,15 +1695,16 @@ async function openShareEditModal(id, name, prefill) {
             if (w.scope) fd.append('webdav_pw_scope', w.scope);
             fd.append('https_auth_mode', h.mode);
             if (h.scope) fd.append('https_pw_scope', h.scope);
+            fd.append('sftp_auth_mode', _authGet(m, 'se-sftp') || 'off');
             fd.append('csrf_token', csrf());
-            msg.textContent = 'Saving…';
+            setMsg('Saving…');
             const res = await fetch('/action/share/' + id + '/auth', { method: 'POST', body: fd });
             const d = await res.json().catch(() => ({}));
-            if (!res.ok) { msg.textContent = d.detail || 'Failed.'; return; }
+            if (!res.ok) { setMsg(d.detail || 'Failed.'); return; }
             // Persist the read-only / read-write choice alongside the auth modes.
             const afd = new FormData(); afd.append('access_mode', asel.dataset.v || 'ro'); afd.append('csrf_token', csrf());
             await fetch('/action/share/' + id + '/access-mode', { method: 'POST', body: afd }).catch(() => {});
-            msg.textContent = 'Saved ✓';
+            setMsg('Saved ✓');
             if (d.webdav_password)
                 await _showSecretOnce(d.webdav_password, { title: 'Shared TransferHUB password',
                     note: 'Recipients authenticate with their own directory username and this one password.' });
@@ -1387,10 +1722,11 @@ async function openShareEditModal(id, name, prefill) {
         };
     })();
 
-    const recip = initDirShuttle('se-recip', dir);
+    const recip = initOrgSelect('se-recip', orgs, []);
     let meta = {}; try { meta = await (await fetch('/api/share/' + id)).json(); } catch {}
     shareVol = (meta.volume || '').replace(/^\//, '');
-    recip && recip.preset(meta.recipient_users || [], meta.recipient_groups || []);
+    recip && recip.preset(meta.recipient_orgs || []);
+    recip && recip.onChange(setRecipCount);
     setRecipCount();
     m.querySelector('#se-lvolname').textContent = shareVol ? '/' + shareVol : '';
     const _seSlug = (meta.share_dir || '').split('/').filter(Boolean).pop() || '';
@@ -1506,20 +1842,20 @@ async function openShareEditModal(id, name, prefill) {
 
     m.querySelector('#se-recip-save').onclick = async () => {
         const msg = m.querySelector('#se-recip-msg');
-        const uArr = recip.users(), gArr = recip.groups();
-        const u = uArr.join(','), g = gArr.join(',');
-        if (!u && !g) { msg.style.color = 'var(--danger)'; msg.textContent = 'At least one recipient is required.'; return; }
-        // A published share's live audience is the snapshot from the last publish — newly-ADDED recipients
-        // don't take effect until Re-publish. Detect audience growth so we can warn about it.
-        const origU = new Set(meta.recipient_users || []), origG = new Set(meta.recipient_groups || []);
-        const addedRecips = [...uArr.filter(x => !origU.has(x)), ...gArr.filter(x => !origG.has(x))];
+        const orgIds = recip.selected();
+        if (!orgIds.length) { msg.style.color = 'var(--danger)'; msg.textContent = 'At least one organisation is required.'; return; }
+        const origG = new Set(meta.recipient_groups || []);   // derived audience before this save
         const published = (meta.active_links || 0) > 0;
         msg.style.color = 'var(--muted)'; msg.textContent = 'Saving…';
-        const fd = new FormData(); fd.append('recipient_users', u); fd.append('recipient_groups', g); fd.append('csrf_token', csrf());
+        const fd = new FormData(); fd.append('recipient_orgs', orgIds.join(',')); fd.append('csrf_token', csrf());
         const res = await fetch(`/action/share/${id}/recipients`, { method: 'POST', body: fd });
         const d = await res.json().catch(() => ({}));
         if (res.ok) {
-            meta.recipient_users = uArr; meta.recipient_groups = gArr;   // keep in sync so a 2nd save won't re-warn
+            // A published share's live audience is the snapshot from the last publish — a group newly
+            // pulled in by the org change doesn't take effect until Re-publish. Detect that growth.
+            const addedRecips = (d.recipient_groups || []).filter(x => !origG.has(x));
+            meta.recipient_orgs = orgIds;
+            meta.recipient_groups = d.recipient_groups || [];   // keep in sync so a 2nd save won't re-warn
             const dr = (d.dropped || []).length;
             msg.style.color = 'var(--muted)';
             msg.innerHTML = '✅ Recipients saved' + (dr ? ` · ${dr} item(s) removed (a new recipient couldn’t read them)` : '');

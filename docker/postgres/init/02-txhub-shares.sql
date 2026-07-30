@@ -76,6 +76,14 @@ ALTER TABLE txhub_shares ADD COLUMN IF NOT EXISTS webdav_pw_enc    TEXT;   -- sh
 ALTER TABLE txhub_shares ADD COLUMN IF NOT EXISTS https_auth_mode  TEXT NOT NULL DEFAULT 'off';
 ALTER TABLE txhub_shares ADD COLUMN IF NOT EXISTS https_pw_scope   TEXT;   -- 'shared' | 'per_recipient'
 
+-- SFTP/SCP/rsync (SSH) download access, configured INDEPENDENTLY of the HTTP channels. 'off' = the
+-- share is NOT exposed over SSH (default); 'sssd' = recipients pull it via sftp/scp/rsync using their
+-- DIRECTORY password (the sftp-gateway sshd authenticates via pam_sss and runs the session AS the
+-- recipient, so the kernel ACL enforces exactly like the setuid broker -- Amt-02). Download-only for
+-- now (keys / gated upload come later). A per-user 'My Shares' landing lists every sftp-enabled share
+-- the caller receives; the reconciler materializes it from recipiency.
+ALTER TABLE txhub_shares ADD COLUMN IF NOT EXISTS sftp_auth_mode   TEXT NOT NULL DEFAULT 'off';
+
 CREATE TABLE IF NOT EXISTS txhub_webdav_passwords (
     id           BIGSERIAL   PRIMARY KEY,
     share_id     BIGINT      NOT NULL REFERENCES txhub_shares(id) ON DELETE CASCADE,

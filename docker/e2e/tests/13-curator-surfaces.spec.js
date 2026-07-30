@@ -19,7 +19,7 @@ test('dashboard, shares search, and My Files render for a curator', async ({ act
   await curator.page.fill('#shl-search', token);
   await expect(curator.page.locator('.shl-row', { hasText: name })).toBeVisible();
   await curator.page.fill('#shl-search', 'zzz-no-such-share-zzz');
-  await expect(curator.page.locator('.shl-empty')).toBeVisible({ timeout: 8000 });
+  await expect(curator.page.locator('#shl-groups .shl-empty')).toBeVisible({ timeout: 8000 });
 
   // ── My Files explorer renders ──
   await curator.page.click('#nav-datasets');

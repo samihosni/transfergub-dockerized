@@ -310,9 +310,9 @@ async def shared_links(request: Request, user: dict = Depends(require_session)):
     rows = await db.pg_pool.fetch(
         """
         SELECT l.dm_token, l.link_type, l.file_path, l.created_by, l.created_at, l.expires_at,
-               l.recipient_groups, l.share_id, n.name AS ns_name,
+               l.recipient_groups, l.share_id, n.name AS ns_name, n.slug AS ns_slug,
                n.webdav_auth_mode, n.webdav_pw_scope, n.https_auth_mode, n.https_pw_scope,
-               n.access_mode, n.volume, n.share_dir
+               n.access_mode, n.sftp_auth_mode, n.volume, n.share_dir
         FROM links l LEFT JOIN txhub_shares n ON n.id = l.share_id
         WHERE l.status = 'active' AND l.expires_at > now()
           AND ( $1 = ANY(l.recipient_users) OR l.recipient_groups && $2::text[] )
@@ -335,6 +335,8 @@ async def shared_links(request: Request, user: dict = Depends(require_session)):
             "https_auth_mode": r["https_auth_mode"],
             "https_pw_scope": r["https_pw_scope"],
             "access_mode": r["access_mode"],
+            "sftp_auth_mode": r["sftp_auth_mode"] or "off",
+            "slug": r["ns_slug"],
             # Where the share lives, so recipients see its Lustre volume + path (share only).
             "volume":       (r["volume"] or "").lstrip("/") if r["share_id"] is not None else None,
             "location":     r["share_dir"] if r["share_id"] is not None else None,

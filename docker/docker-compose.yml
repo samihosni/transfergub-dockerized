@@ -148,6 +148,12 @@ services:
       STORAGE_BROKER_URL: http://storage-broker:9002
       FEX_STORAGE_BROKER_SECRET: ${FEX_STORAGE_BROKER_SECRET:?set FEX_STORAGE_BROKER_SECRET in .env}
       FEX_TXHUB_REAP_INTERVAL_S: ${FEX_TXHUB_REAP_INTERVAL_S:-20}  # dev: quick sweep (prod default 300)
+      # Feature flag: partner change-requests + VCC approval queue. Set false to disable
+      # the whole request/approval flow (endpoints 403, UI hidden) without removing it.
+      FEX_SHARE_REQUESTS_ENABLED: ${FEX_SHARE_REQUESTS_ENABLED:-true}
+      # Feature flag: TransferHUB app-passwords (a per-share secret) on the mount/CLI/SFTP channels.
+      # Set false to offer ONLY directory sign-in (app-password modes hidden in the UI + refused by the API).
+      FEX_APP_PASSWORDS_ENABLED: ${FEX_APP_PASSWORDS_ENABLED:-true}
       FEX_NFS_MOUNTS: ${FEX_NFS_MOUNTS:-/home,/shared}
       FEX_NFS_HOME_MOUNT: ${FEX_NFS_HOME_MOUNT:-/home}
       FEX_LUSTRE_MOUNTS: ${FEX_LUSTRE_MOUNTS:-/mnt/remote_tmp}
@@ -409,6 +415,43 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  # ── SFTP gateway: hardened sshd letting partners pull shares over SFTP/SCP/rsync.
+  #    Authenticates the recipient's DIRECTORY password via pam_sss and runs the session
+  #    AS them, so the kernel ACL enforces reads (Amt-02). Each partner is chrooted into a
+  #    per-user "My Shares" landing built by reconciler.py from recipiency. Download-only.
+  #    Needs SYS_ADMIN to bind-mount the shares into the chroots. ──
+  sftp-gateway:
+    build:
+      context: ..
+      dockerfile: docker/sftp-gateway/Dockerfile
+    restart: unless-stopped
+    cap_add:
+      - SYS_ADMIN            # bind-mount the (read-only) share dirs into per-user chroots
+    environment:
+      AD_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
+      FEX_LDAP_URI: ldap://openldap:389
+      FEX_LDAP_READONLY_PW: ${LDAP_READONLY_PASSWORD:?set in .env}
+      FEX_LDAP_CA: /etc/sssd/fex-ca.crt
+      FEX_LDAP_TLS_REQCERT: ${FEX_LDAP_TLS_REQCERT:-demand}
+      FEX_APIHUB_URL: https://apihub-nginx:8443
+      FEX_APIHUB_CA: /etc/sssd/fex-ca.crt
+      FEX_STORAGE_BROKER_SECRET: ${FEX_STORAGE_BROKER_SECRET:?set FEX_STORAGE_BROKER_SECRET in .env}
+    volumes:
+      - ./certs/out/ca.crt:/etc/sssd/fex-ca.crt:ro   # validates OpenLDAP + apihub (one demo CA)
+      - lustre:/mnt/remote_tmp:ro                    # the share tree, READ-ONLY (download-only)
+    ports:
+      - "127.0.0.1:${FEX_SFTP_PORT:-2222}:22"
+    networks:
+      fexauth:        # reach openldap (StartTLS, for SSSD auth + identity)
+      fexnet:         # reach apihub-nginx:8443 (the reconciler's /internal/sftp-map)
+    depends_on:
+      openldap:
+        condition: service_healthy
+      apihub-nginx:
+        condition: service_healthy
+      lustre-seed:
+        condition: service_completed_successfully
 
   # ── StarFish REST mock: offline dev catalog for internal Lustre *listing*
   #    (advisory only — the lister is the read/download enforcement point). ──

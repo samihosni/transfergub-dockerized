@@ -106,7 +106,7 @@ from app import db
 
 from app.logging_conf import log
 
-from app.routes import auth_routes, files, links, upload, internal, health, activity, shares, share_requests
+from app.routes import auth_routes, files, links, upload, internal, health, activity, shares, share_requests, orgs
 from app import audit
 from app import metrics
 from app.auth.session import read_session, get_source
@@ -311,6 +311,8 @@ app.include_router(activity.router)
 app.include_router(shares.router)
 
 app.include_router(share_requests.router)
+
+app.include_router(orgs.router)
 
 
 

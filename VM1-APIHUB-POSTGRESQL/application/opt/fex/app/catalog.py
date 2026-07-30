@@ -69,6 +69,8 @@ def volume_roots() -> list:
 async def browse(vol: str, subpath: str) -> list:
     """One directory level under a Lustre volume, via StarFish's native browser
     (`GET /api/v1/storage/<vol>/<subpath>`). Advisory metadata only."""
+    vol = (vol or "").strip("/")     # volumes are single-segment names; a stray leading '/' would
+                                     # produce `/api/v1/storage//<vol>` (double slash -> 404)
     url = STORAGE_PATH.rstrip("/") + "/" + quote(vol)
     if subpath:
         url += "/" + "/".join(quote(p) for p in subpath.split("/"))

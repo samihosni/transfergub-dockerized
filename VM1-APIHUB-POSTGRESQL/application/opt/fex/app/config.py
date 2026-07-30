@@ -109,6 +109,22 @@ NFS_ENABLED        = bool(STORAGE_BROKER_URL and BROKER_SECRET)
 LUSTRE_LISTER_ROOT = os.getenv("FEX_LUSTRE_LISTER_ROOT", LUSTRE_BASE).rstrip("/")
 LISTER_MOUNTS      = [os.path.normpath(m) for m in (NFS_MOUNTS + LUSTRE_MOUNTS)]
 
+# ── Feature flags ───────────────────────────────────────────────────────────
+# Partner-initiated share change-requests + the VCC review/approval queue. Turn
+# off (FEX_SHARE_REQUESTS_ENABLED=false) to hide the whole request/approval flow
+# from both portals and refuse the endpoints — without removing the feature. Does
+# NOT affect the gated-upload pipeline (that's a separate feature).
+SHARE_REQUESTS_ENABLED = os.getenv("FEX_SHARE_REQUESTS_ENABLED", "true").strip().lower() \
+    not in ("0", "false", "no", "off")
+
+# TransferHUB app-passwords: a per-share secret WE issue (shared, or per-recipient) as an alternative
+# to the recipient's directory password on the mount/CLI/SFTP channels. Turn off
+# (FEX_APP_PASSWORDS_ENABLED=false) to offer ONLY directory sign-in — the app-password modes vanish
+# from the share editor and the API refuses them. Identity/setuid is unchanged either way; this only
+# governs how a recipient proves who they are on the non-browser channels.
+APP_PASSWORDS_ENABLED = os.getenv("FEX_APP_PASSWORDS_ENABLED", "true").strip().lower() \
+    not in ("0", "false", "no", "off")
+
 
 
 # ---------------------------------------------------------------------------

@@ -1,9 +1,10 @@
-const { test, expect } = require('../fixtures/auth');
+const { test, expect, shareRequestsEnabled } = require('../fixtures/auth');
 
 // A partner submits a full "new share" request: picks a file via the inline browse, asks for it to be
 // read-write in Settings, and names the new share — exercising the whole request builder.
 test('a partner requests a brand-new read-write share with a picked file', async ({ actor }) => {
   const partner = await actor('3puser');
+  test.skip(!(await shareRequestsEnabled(partner.context)), 'share change-requests disabled (FEX_SHARE_REQUESTS_ENABLED=false)');
   const wanted = `E2E New Share ${Date.now()}`;
 
   await partner.page.click('#nav-files');

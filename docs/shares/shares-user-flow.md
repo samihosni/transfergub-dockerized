@@ -17,6 +17,7 @@
 | **VCC** | The internal **curator / approver** role (`VCC_USER`). Creates, manages, publishes, and reviews shares — and is the **only** role that can invoke the audited ACL override (§5.1). |
 | **ZA** | The internal role `ZA_USER` (za-access group). Manages shares in the shared team view, but **cannot** override the pre-check. |
 | **3P** | A **third-party** external partner recipient (`3P_USER`). Browses and downloads shares served **setuid as themselves**, and can submit change-requests — but cannot create or edit shares. |
+| **Organisation** | A named, flat bundle of partner directory groups (`grp-3pp-*`), managed VCC-only from the Organisations menu. Shares target organisations, not raw groups; editing an org's groups dynamically re-ACLs every share that targets it (§3.4). |
 | **Amt-02** | The core security invariant: **never grant or widen** a recipient's access to user data — only *enforce* their existing filesystem ACL (via setuid). The sole sanctioned exception is the audited VCC override (§5.1). |
 | **setuid serve** | The `storage-broker` forks and drops to the **caller's own uid/gid** before touching the filesystem, so the kernel enforces that user's POSIX/NFS ACL on every read. The design's foundation. |
 | **dm_token** | The random datamover token minted when a share is published — the discovery/routing handle a recipient resolves. Grants nothing by itself: recipiency is always re-checked and the read is served setuid. |
@@ -91,6 +92,7 @@ with but does not ship.
 | `datamover-nginx` | TLS front for **all** download / upload / mount traffic. Runs the `auth_request` checks and routes each request to the right daemon. | Real |
 | `storage-broker` | The **setuid storage daemon**: browse, read, archive, `du`, **and** the gated-upload quarantine → scan → promote steps. Every user-facing operation drops to the caller's uid/gid so the **kernel enforces POSIX/NFS ACLs**. Runs as root, on the internal plane only. | Real |
 | `webdav-auth` | SSSD-joined broker that authenticates HTTP Basic for **native mounts and CLI** (which can't do OAuth2) against the directory, then checks share recipiency with `apihub`. | Real |
+| `sftp-gateway` | Hardened, SSSD-joined **`sshd`** for **SFTP / SCP / rsync** pulls (§7.3). Authenticates the directory password via `pam_sss` and runs the session **as the recipient** (kernel ACL enforced — Amt-02); each partner is chrooted into a per-user "My Shares" landing. Download-only. Its only exposed port is SSH (an F5 SSH VIP in prod). | Real |
 | `upload-server` | The datamover's original upload daemon (writes into user homes). | Real |
 | `clamav` | AV/EDR engine. The storage-broker streams each quarantined upload to it (INSTREAM, port 3310) for a clean/infected verdict. | Real engine *(prod substitutes the enterprise EDR — **Trend Micro**)* |
 
@@ -186,8 +188,8 @@ Three principles hold throughout:
   recipient**, so the filesystem enforces that user's own POSIX/NFS ACL. TransferHUB *enforces*
   access; it does not grant or widen it — with one deliberate, VCC-only, audited exception (the
   override in §5.1).
-- **Recipient-bound** — a share is only ever visible to the users and partner groups it targets,
-  and only while it is *published* within a time window.
+- **Recipient-bound** — a share is only ever visible to the **organisations** (partner-group bundles,
+  §3.4) it targets, and only while it is *published* within a time window.
 
 A share can be reached three ways, each independently configurable:
 
@@ -196,6 +198,7 @@ A share can be reached three ways, each independently configurable:
 | **Browser portal** | People clicking around the web UI | Always single sign-on (OAuth2). Not configurable. |
 | **WebDAV mount** | Finder / Windows Explorer / rclone | Per-share (see §4) — native mounts can't do SSO. |
 | **HTTPS direct download** | Scripts / CLI (`curl`, `wget`) | Per-share (see §4), independent of WebDAV. |
+| **SFTP / SCP / rsync** | `sftp` / `scp` / `rsync` (automation) | Per-share, directory password over SSH (§7.3). Download-only. |
 
 **Read-only by default; optionally read-write.** Most shares are one-directional — the curator publishes,
 recipients download. But a share can also be made **read-write**, letting recipients *contribute files
@@ -282,35 +285,43 @@ with the share name and location always visible at the top.
   it (`/fz21/txhub_shares/q3-results-for-acme`).
 - **Location** — the Lustre volume the share lives on. A share lives on **one** volume; every file
   added to it must come from that same volume (hardlinks can't cross filesystems).
-- **Recipients** — two picker rows, **People** and **Groups**, each a shuttle: a searchable directory
-  list on the left (its box is headed by a *Search directory…* / *Search groups…* field) that you move
-  entries from into the **Selected** pane on the right. People are individual directory users; Groups are
-  partner AD groups (`grp-3pp-<partner>`). Add at least one of either. Both are resolved live from the
-  directory (SSSD/NSS).
+- **Recipients** — a searchable multi-select of **Organisations** (see §3.4). Each row shows the org's
+  name and the partner groups it bundles as chips; tick one or more (at least one is required). A share
+  never targets raw users or groups directly — only organisations. The directory groups an org bundles
+  are what actually get ACL'd on the share, resolved server-side from the org at create time (and kept
+  in sync afterwards — see §3.3).
 
-> **Group membership is shown inline.** When you select a **group**, its member users appear in the
-> **People → Selected** pane **grayed-out and unselectable**, each tagged *via `grp-…`* (and the count
-> reads e.g. *"0 + 2 via groups"*). The same members are marked *(in `grp-…`)* in the **People** directory
-> list.
-> So you can see at a glance exactly who a group covers — and avoid adding someone individually when a
-> group already includes them. Membership is resolved the same way the setuid serve resolves it, so the
-> preview matches who actually gets access.
+> **Why organisations, not raw groups?** Curators think in terms of *partners*, not the underlying AD
+> group CNs. An organisation names a partner (or a set of partner groups) once; every share then targets
+> that stable name. Because resolution is **dynamic**, changing who a partner is — adding or removing a
+> `grp-3pp-*` group on the org — updates every share that targets it, in one place, with the same Amt-02
+> read-check applied (§3.4).
 
-### 3.2 Authentication tab
+### 3.2 Settings tab
 
 ![New share — authentication](img/03-newshare-auth.png)
 
-Two independent controls, side by side (full option reference in §4) — each channel is a **column of
-radio cards**, and every option spells out its consequence in a line beneath the label so you don't
-have to know the auth model in advance:
+The Settings tab groups everything about *how the share behaves* — its **connections** and whether it
+accepts **uploads**. The three connections sit side by side as a **row of radio-card columns** (full
+option reference in §4); each option spells out its consequence in a line beneath the label, so you
+don't have to know the auth model in advance:
 
 - **WebDAV (mount)** — how a recipient proves who they are when mounting the share in
   Finder/Explorer/rclone.
 - **HTTPS download (CLI)** — how a recipient authenticates a script/CLI download. Defaults
-  to **Off** (browser-portal download only). Set this independently of WebDAV.
+  to **Off** (browser-portal download only).
+- **SFTP / SCP / rsync** — SSH-based pull for automation (§7.3). Defaults to **Off**; **Directory
+  sign-in** turns it on. Download-only.
 
-In every mode the **login is always the recipient's directory username** — only the *password*
-differs. The browser portal always uses single sign-on regardless of these settings.
+The three are set independently. In every mode the **login is always the recipient's directory
+username** — only the *password* differs. The browser portal always uses single sign-on regardless of
+these settings.
+
+> **TransferHUB app-passwords are optional.** The *TransferHUB authentication (shared / per user)*
+> options on the WebDAV and HTTPS channels are gated by a deployment flag
+> (`FEX_APP_PASSWORDS_ENABLED`, like the request/approval flow). When a deployment turns it off, those
+> cards simply don't appear and the API refuses them — leaving **Directory sign-in** as the only
+> credential. SFTP is directory-password only regardless.
 
 **Every WebDAV (mount) option:**
 
@@ -352,19 +363,56 @@ generated for the whole share and shown to you on creation:
 You can hand it to recipients directly, but you don't have to keep your own copy: the secret is
 **stored encrypted**, so **each recipient can reveal it themselves** from the share's **Connect** dialog
 in their own portal, at any time (§7.2). Everyone signs in with **their own directory username** plus
-**this one shared password**. Only an internal curator can **rotate** it (Authentication tab, §5.3) —
+**this one shared password**. Only an internal curator can **rotate** it (Settings tab, §5.3) —
 recipients get read-only visibility, never a reset — and rotating it invalidates the previous one.
 
 > **Under the hood.** *Create share* is **`apihub`** `POST /action/share/new`: it validates name/volume,
 > asks the **`storage-broker`** to `mkdir` the share dir (root, `0711`) and `setfacl` browse (r-x) for the
-> creator plus the recipients, then inserts the `txhub_shares` row in **`postgres`**. The People/Groups
-> pickers are **`apihub`** `GET /api/principals`, which the **`storage-broker`** answers by enumerating
-> NSS/SSSD (`getpwall`/`getgrall`, plus `getgrouplist` for the group-member preview — resolved the same
-> way the setuid serve resolves groups, so the preview can't lie). A shared secret is minted by `apihub`
+> creator plus the derived recipient groups, then inserts the `txhub_shares` row in **`postgres`**. The
+> recipients picker is **`apihub`** `GET /api/orgs`; the **organisation editor's** group picker is
+> `GET /api/principals`, which the **`storage-broker`** answers by enumerating NSS/SSSD
+> (`getpwall`/`getgrall` — resolved the same way the setuid serve resolves groups, so it can't lie).
+> A shared secret is minted by `apihub`
 > and stored **pbkdf2-hashed** (for verification) *and* **Fernet-encrypted** (key derived from
 > `SESSION_SECRET`); the encrypted copy is what lets **both** per-user and shared secrets be revealed
 > again to their owners. A recipient reads the shared secret via `GET /action/share/{id}/shared-webdav-password`
 > (recipient-gated, read-only); rotation stays on the curator-only `POST /action/share/{id}/webdav-secret`.
+
+### 3.4 Organisations — managing partner bundles
+
+Shares target **organisations**, not raw directory groups. An organisation is a named, flat bundle of
+partner AD groups (`grp-3pp-*`) — e.g. *Thales* → `grp-3pp-thales`, or *Automotive Partners* →
+`grp-3pp-{bosch,continental,zf,magna,denso}`. A group may belong to **several** organisations
+(multi-membership). Organisations are managed from the **Organisations** menu in the internal portal,
+which is **VCC-only** (ZA curators can *see* orgs — they need them to assign on shares — but not manage
+them). Each org card shows its member-group chips and how many active shares currently target it.
+
+- **Create / edit** — name the org and pick its member groups from the same directory group picker used
+  elsewhere. Editing the group set is where the model earns its keep.
+- **Delete** — refused while any active share still targets the org (delete or re-point those shares first).
+
+**Dynamic resolution (the point).** A share stores *which orgs* it targets; the actual recipient groups
+ACL'd onto the share directory are **derived** from those orgs and re-materialized whenever the org
+changes. So editing an organisation's groups **sweeps every active share that targets it**:
+
+- Groups **added** to the org are granted on each targeting share's directory — but only after the same
+  **Amt-02 read-check** that a normal recipient-add runs: any already-shared file the newly-added group
+  can't read *at its source* is unlinked from the share (never widened). The source inode is never
+  touched; only the share **directory** ACL changes.
+- Groups **removed** from the org have their directory ACL entry revoked on each targeting share.
+- Published links stay in sync too — their snapshot of the recipient groups is updated in the same sweep.
+
+This means partner membership is maintained in **one place**: change *Thales* once, and every Thales
+share follows, with the security invariant re-checked per file, per share.
+
+> **Under the hood.** Orgs live in **`postgres`** (`organizations` + `organization_groups`); a share's
+> `txhub_shares.recipient_orgs` is the source of truth and `recipient_groups` is the derived cache the
+> setuid **`storage-broker`** and every recipiency check already read — so nothing downstream of the
+> derive changes. The menu is **`apihub`** `GET /api/orgs` (gated by the `can_manage_orgs` capability on
+> `/api/files`); CRUD is `POST /action/org/new`, `/action/org/{id}/groups` (which runs the sweep), and
+> `/action/org/{id}/delete`. The sweep reuses the exact per-share path as the editor's *Save recipients*:
+> re-derive groups → `txhub_precheck` the additions over the source ledger → drop unreadable files →
+> `txhub_setacl` on the share **directory** only → update `txhub_shares` + active `links`.
 
 ---
 
@@ -409,7 +457,7 @@ user)** — and each channel enforces its own setting.
 The two secret types differ in *who* controls them:
 
 - **Shared secrets are curator-controlled, recipient-visible.** Only an internal **VCC / ZA curator**
-  can mint or **rotate** a share's shared secret (Authentication tab, §5.3). External recipients (3P
+  can mint or **rotate** a share's shared secret (Settings tab, §5.3). External recipients (3P
   users) can **view and copy** it from their own Connect dialog at any time (§7.2) but **cannot** rotate
   it — if it is ever compromised, a curator rotates it and the new value is immediately available to
   every recipient in their portal. (Rotating invalidates the old secret for *every* recipient at once.)
@@ -423,9 +471,9 @@ The browser portal is always available, so a share is never truly *inaccessible*
 **both** WebDAV and HTTPS to **Off**, recipients can only use the web portal — they cannot mount the
 share or pull it from the command line. Because that is easy to do by accident, TransferHUB flags it.
 
-As soon as both channels are Off, an inline amber warning appears in the **Authentication tab**:
+As soon as both channels are Off, an inline amber warning appears in the **Settings tab**:
 
-![Portal-only warning in the Authentication tab](img/14-warn-modal.png)
+![Portal-only warning in the Settings tab](img/14-warn-modal.png)
 
 …and the share's row in the **Shares list** carries a matching ⚠️ flag:
 
@@ -595,7 +643,7 @@ newly-added recipients aren't live yet, with a one-click **Re-publish now**:
 
 ![Adding a recipient to a published share warns it isn't live until Re-publish](img/06b-recip-republish-warning.png)
 
-### 5.3 Authentication tab
+### 5.3 Settings tab
 
 ![Edit share — authentication](img/07-edit-auth.png)
 
@@ -711,6 +759,8 @@ share's settings:
   is on screen at once. Shown only if WebDAV is enabled.
 - **Download from the command line** — copyable `curl` commands to pull the **whole share as a zip** or
   **a single file**. Shown only if HTTPS is enabled.
+- **SFTP · SCP · rsync** — copyable `sftp` / `rsync` / `scp` commands (with the share's folder name
+  pre-filled). Shown only if SSH access is enabled (§7.3).
 - **Credential guidance** — each section says which password to use (the directory password, the shared
   secret, or a personal secret).
 
@@ -755,7 +805,7 @@ mounting and CLI download — and it's fully **self-service**, affecting no othe
 
 Because it's stored encrypted, a recipient can **come back and grab it anytime** — it's never "shown
 once and then lost." The one thing they *can't* do is change it: a shared secret has **no Reset button**,
-because it belongs to the whole share. **Only an internal curator rotates it** (Authentication tab, §5.3),
+because it belongs to the whole share. **Only an internal curator rotates it** (Settings tab, §5.3),
 and rotating invalidates the old one for everyone at once. (A *per-user* secret, by contrast, is the
 recipient's own to reset — see above.)
 
@@ -771,7 +821,31 @@ recipient's own to reset — see above.)
 > curl -u <you>:<password> "https://<host>/share-file/<token>?path=readme.txt" -o readme.txt
 > ```
 
-### 7.3 Browse & download in the browser
+### 7.3 Pulling a share over SFTP / SCP / rsync
+
+A share can also be enabled for **SSH-based transfer** (Settings tab → *SFTP / SCP / rsync*, §5.3).
+When it is, a recipient can pull it with the standard tools they already use for automation — no browser,
+no WebDAV. It's **download-only** (uploads still go through the gated `incoming/` flow, §8).
+
+- **How they connect** — the recipient SSHs to the **SFTP gateway** with their **directory username +
+  directory password** (the same credential as a WebDAV mount). They land in a personal **"My Shares"**
+  folder that lists *exactly* the shares they're a recipient of, each as a sub-folder named after the
+  share. There is no shell — only file transfer.
+- **The commands** (pre-filled in the Connect dialog):
+  ```bash
+  sftp -P 2222 <you>@<gateway>                       # browse interactively; then: ls, get <share>/file
+  rsync -av -e 'ssh -p 2222' <you>@<gateway>:<share>/ ./<share>/   # pull a whole share
+  scp  -P 2222 <you>@<gateway>:<share>/FILE .         # one file
+  ```
+
+> **Why this is safe.** The gateway's `sshd` authenticates the directory password and runs the session
+> **as the recipient's own account** (via SSSD/PAM), so the kernel enforces every file's POSIX/NFS ACL —
+> the exact same guarantee as the setuid storage-broker (**Amt-02**). The session is **chrooted** into
+> the per-user landing (built from recipiency), forwarding/tunnels are disabled, and everything is
+> mounted **read-only**. A member of another partner sees none of these shares. Enabling/disabling SSH is
+> per-share and independent of the WebDAV/HTTPS channels.
+
+### 7.4 Browse & download in the browser
 
 ![Browse a share](img/12-browse.png)
 
@@ -808,20 +882,26 @@ upload (any channel)  →  quarantine (off any share)  →  antivirus / EDR scan
                                                          infected → discarded     rejected → discarded
 ```
 
-Two rules hold throughout:
+Three rules hold throughout:
 
+- **Writes go into `incoming/` only.** Every read-write share has a dedicated **`incoming/`** folder at
+  its root — the *sole* location a recipient may write into. The rest of the share stays read-only to
+  recipients. An upload aimed anywhere else is refused: the browser portal targets `incoming/`
+  automatically, and a mount/CLI write to any other path is rejected (**403**). The folder is created
+  when the share is made read-write and carries the same recipient access as the rest of the share, so
+  approved uploads are readable there just like curated content.
 - **Add-only.** A recipient can only *add* files. They can never modify, overwrite, or delete anything
-  already in the share — not the curated content, not even their own earlier uploads. The uploader
-  chooses **where** inside the share the file should land, but a name that already exists is refused,
-  never overwritten.
+  already in the share — not the curated content, not even their own earlier uploads. A name that
+  already exists inside `incoming/` is refused, never overwritten.
 - **Nothing is visible until approved.** A quarantined upload does not appear in the share, is not
   downloadable, and is invisible to other recipients until an internal reviewer approves it. Until then
   it exists only in a staging area off to the side.
 
 ### 8.1 Making a share read-write
 
-A curator turns on uploads with the **Uploads** control in the Authentication tab — either at creation
-(§3.2) or later from the edit modal (§5.3):
+A curator turns on uploads with the **Uploads** control in the Settings tab — either at creation
+(§3.2) or later from the edit modal (§5.3). Enabling it provisions the share's **`incoming/`** drop
+folder on the spot (idempotent — flipping a share to read-write later creates it too):
 
 ![Uploads set to Read-write](img/22-newshare-uploads.png)
 
@@ -833,7 +913,8 @@ A read-write share is flagged in the **Shares list** so its nature is obvious at
 
 All **three channels** a recipient can use — the **browser portal**, a **WebDAV mount** (drag a file
 in), and the **CLI** (`curl -T` / `rclone`) — funnel through the *same* gate, so behaviour is identical
-however the file arrives:
+however the file arrives. In every case the write must land in **`incoming/`** (the portal does this
+for you; a mount/CLI path outside `incoming/` is rejected before anything is staged):
 
 1. **Quarantine** — the bytes are written to a private staging area that is **not part of any share**
    (owned by the service, unreadable by recipients).
@@ -857,9 +938,11 @@ badge with the count still awaiting review:
 Each row shows the file, **who** uploaded it, the **share and destination path** the uploader chose,
 the **scan verdict**, and the current status. The reviewer acts per file:
 
-- **Approve** — the file is **promoted** out of quarantine into the share at the uploader's chosen path
-  and granted the recipients' read access, exactly like curated content. This is **add-only**: if a
-  file already exists at that path the promotion is refused (**409**) rather than overwriting it.
+- **Approve** — the file is **promoted** out of quarantine into the share under **`incoming/`** (at the
+  uploader's chosen sub-path within it) and granted the recipients' read access, exactly like curated
+  content. This is **add-only**: if a file already exists at that path the promotion is refused (**409**)
+  rather than overwriting it. The promote step re-checks the `incoming/` confinement as its
+  authoritative last line, since promotion runs as root.
 - **Reject** — the quarantined bytes are **discarded** and the upload is marked rejected.
 
 **Infected** uploads arrive already blocked (their bytes were discarded at scan time); the reviewer
@@ -985,7 +1068,7 @@ behind a banner naming the requester and quoting their justification:
 
 The reviewer then applies it with the **normal tools**, so every guard still runs: **Apply changes** runs
 the ACL pre-check on the staged adds (§5.1), *Save recipients* re-checks the widened audience, extend is
-set on **Publish**, and read-write is saved on the Authentication tab. When done, **Mark request
+set on **Publish**, and read-write is saved on the Settings tab. When done, **Mark request
 approved** (or **Deny…** with a note) records the outcome. Nothing is auto-applied — approval is the
 reviewer's deliberate act, and both the request and the underlying share changes are written to the audit
 log.

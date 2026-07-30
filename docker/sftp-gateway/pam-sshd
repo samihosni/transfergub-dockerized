@@ -1,0 +1,9 @@
+# PAM stack for the FEX SFTP gateway sshd. Auth + account are delegated entirely to
+# SSSD (directory password verified via a StartTLS bind; account validity checked) —
+# no local password store. Session is permitted (a chrooted sftp/rsync/scp transfer
+# needs no login session setup).
+auth     required  pam_sss.so
+account  required  pam_sss.so
+password required  pam_sss.so
+session  required  pam_permit.so
+session  optional  pam_sss.so

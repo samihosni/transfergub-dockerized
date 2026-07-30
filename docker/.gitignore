@@ -1,3 +1,5 @@
 # generated locally, never committed
 .env
-certs/out/
+# Demo TLS: the certs (certs/out/**/*.crt + ca.crt) are committed as the shared trust material.
+# Private keys are NOT committed — the root .gitignore's global `*.key` rule keeps every key out
+# of the repo. On a fresh checkout, run certs/gen-certs.sh --force to (re)generate local keys.

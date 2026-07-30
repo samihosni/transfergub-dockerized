@@ -15,18 +15,26 @@ from fastapi.responses import JSONResponse
 from app import db, audit, webdav_pw
 from app.logging_conf import log
 from app.utils import now_utc, file_path_hash
-from app.config import LUSTRE_LISTER_ROOT, BROKER_SECRET
+from app.config import LUSTRE_LISTER_ROOT, BROKER_SECRET, APP_PASSWORDS_ENABLED
 from app.auth.session import require_role, require_session, verify_csrf
 from app.lister import (
     _to_lister_path, _lister_under_mounts, _nfs_under_mounts, _lister_volume_root,
     txhub_create, txhub_add, txhub_reap, nfs_list, lister_principals,
     txhub_precheck, txhub_remove, txhub_setacl,
     txhub_quarantine, txhub_scan, txhub_promote, txhub_quarantine_remove,
+    txhub_ensure_incoming,
 )
 from app.routes.links import _parse_users, _parse_groups
+from app.routes.orgs import _org_groups
 import app.catalog as catalog
 
 router = APIRouter()
+
+
+def _parse_org_ids(s: str) -> list:
+    """Parse a CSV/space list of organisation ids into a sorted, de-duplicated int list."""
+    out = {int(t) for t in re.split(r"[\s,;]+", s or "") if t.strip().isdigit()}
+    return sorted(out)
 
 # On-disk container for share dirs under each volume: <volume>/txhub_shares/<slug>. Must match the
 # lister's TXHUB_DIRNAME. 0711 (unlistable) so shares can't be enumerated; access is per-share ACL.
@@ -115,6 +123,8 @@ def _validate_webdav_auth(mode: str, scope: str):
         raise HTTPException(status_code=400, detail="webdav_auth_mode must be 'off', 'sssd', or 'app_password'")
     if mode in ("off", "sssd"):
         return mode, None
+    if not APP_PASSWORDS_ENABLED:
+        raise HTTPException(status_code=400, detail="TransferHUB app-passwords are disabled on this deployment")
     if scope not in _WEBDAV_SCOPES:
         raise HTTPException(status_code=400,
                             detail="app-password shares need webdav_pw_scope 'shared' or 'per_recipient'")
@@ -135,23 +145,39 @@ def _validate_https_auth(mode: str, scope: str):
                             detail="https_auth_mode must be 'off', 'sssd', or 'app_password'")
     if mode != "app_password":
         return mode, None
+    if not APP_PASSWORDS_ENABLED:
+        raise HTTPException(status_code=400, detail="TransferHUB app-passwords are disabled on this deployment")
     if scope not in _WEBDAV_SCOPES:
         raise HTTPException(status_code=400,
                             detail="app-password HTTPS needs https_pw_scope 'shared' or 'per_recipient'")
     return mode, scope
 
 
+_SFTP_MODES = {"off", "sssd"}
+
+
+def _validate_sftp_auth(mode: str) -> str:
+    """Validate the per-share SFTP/SCP/rsync (SSH) access mode. 'off' = not exposed over SSH
+    (default); 'sssd' = recipients pull it with their directory password via the sftp-gateway (which
+    runs the session as them, so the kernel ACL enforces — Amt-02). Download-only; keys/app-password
+    come later. Returns the normalized mode."""
+    mode = (mode or "off").strip().lower()
+    if mode not in _SFTP_MODES:
+        raise HTTPException(status_code=400, detail="sftp_auth_mode must be 'off' or 'sssd'")
+    return mode
+
+
 @router.post("/action/share/new")
 async def share_new(
     request: Request,
     name:             str = Form(...),
-    recipient_users:  str = Form(""),
-    recipient_groups: str = Form(""),
+    recipient_orgs:   str = Form(""),        # CSV of organisation ids (recipients = their groups)
     volume:           str = Form(""),
     webdav_auth_mode: str = Form("sssd"),   # 'sssd' | 'app_password'
     webdav_pw_scope:  str = Form(""),       # 'shared' | 'per_recipient' (app_password only)
     https_auth_mode:  str = Form("off"),    # 'off' | 'sssd' | 'app_password'
     https_pw_scope:   str = Form(""),       # 'shared' | 'per_recipient' (app_password only)
+    sftp_auth_mode:   str = Form("off"),    # 'off' | 'sssd' (SFTP/SCP/rsync download)
     access_mode:      str = Form("ro"),     # 'ro' | 'rw' (rw = accepts gated uploads)
     csrf_token:       str = Form(...),
     user: dict = Depends(require_role(["VCC_USER", "ZA_USER"])),
@@ -161,12 +187,16 @@ async def share_new(
     name = (name or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="A share name is required")
-    users  = _parse_users(recipient_users)
-    groups = _parse_groups(recipient_groups)
-    if not users and not groups:
-        raise HTTPException(status_code=400, detail="At least one recipient user or group is required")
+    # Recipients are ORGANISATIONS. recipient_groups is the DERIVED union of their groups (the applied
+    # ACL + what every recipiency check reads); recipient_users stays empty (orgs contain no users).
+    org_ids = _parse_org_ids(recipient_orgs)
+    if not org_ids:
+        raise HTTPException(status_code=400, detail="At least one organisation is required")
+    users  = []
+    groups = await _org_groups(org_ids)
     mode, scope   = _validate_webdav_auth(webdav_auth_mode, webdav_pw_scope)
     hmode, hscope = _validate_https_auth(https_auth_mode, https_pw_scope)
+    smode = _validate_sftp_auth(sftp_auth_mode)
     amode = (access_mode or "ro").strip().lower()
     if amode not in ("ro", "rw"):
         raise HTTPException(status_code=400, detail="access_mode must be 'ro' or 'rw'")
@@ -184,6 +214,13 @@ async def share_new(
         code = 502 if (err or "").startswith("lister unreachable") else 400
         raise HTTPException(status_code=code, detail=f"Could not create the share: {err or 'unknown error'}")
 
+    # A read-write share gets an incoming/ drop folder — the ONLY place recipients may upload into.
+    if amode == "rw":
+        ok, ierr = await txhub_ensure_incoming(res["share_dir"], users, groups, owner=_uname(user))
+        if not ok:
+            code = 502 if (ierr or "").startswith("lister unreachable") else 400
+            raise HTTPException(status_code=code, detail=f"Could not create the upload folder: {ierr or 'unknown error'}")
+
     # Mint the ONE shared secret now (returned ONCE) if EITHER channel is
     # app_password+shared — it is cross-channel. per_recipient secrets are self-issued later.
     need_shared = (mode == "app_password" and scope == "shared") or \
@@ -197,22 +234,23 @@ async def share_new(
     nid = await db.pg_pool.fetchval(
         """INSERT INTO txhub_shares
              (slug, name, share_dir, volume, created_by, created_by_role,
-              recipient_users, recipient_groups, ephemeral,
+              recipient_users, recipient_groups, recipient_orgs, ephemeral,
               webdav_auth_mode, webdav_pw_scope, webdav_pw_hash,
-              https_auth_mode, https_pw_scope, access_mode, webdav_pw_enc)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,false,$9,$10,$11,$12,$13,$14,$15) RETURNING id""",
+              https_auth_mode, https_pw_scope, access_mode, webdav_pw_enc, sftp_auth_mode)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id""",
         res["share_id"], name, res["share_dir"], display_vol, user["user_id"], role, users, groups,
-        mode, scope, pw_hash, hmode, hscope, amode, pw_enc)
+        org_ids, mode, scope, pw_hash, hmode, hscope, amode, pw_enc, smode)
     await audit.record("share.create", category=audit.ADMIN, target=res["share_dir"],
                        target_type="share", target_id=nid,
-                       detail={"name": name, "recipient_users": users, "recipient_groups": groups,
+                       detail={"name": name, "recipient_orgs": org_ids, "recipient_groups": groups,
                                "webdav_auth_mode": mode, "webdav_pw_scope": scope,
-                               "https_auth_mode": hmode, "https_pw_scope": hscope},
+                               "https_auth_mode": hmode, "https_pw_scope": hscope,
+                               "sftp_auth_mode": smode},
                        **audit.ctx(request, user))
     out = {"status": "success", "id": nid, "name": name,
-           "recipients": {"users": users, "groups": groups},
+           "recipients": {"orgs": org_ids, "groups": groups},
            "webdav_auth_mode": mode, "webdav_pw_scope": scope,
-           "https_auth_mode": hmode, "https_pw_scope": hscope}
+           "https_auth_mode": hmode, "https_pw_scope": hscope, "sftp_auth_mode": smode}
     if shared_secret:
         out["webdav_password"] = shared_secret   # shown once; not recoverable
     return out
@@ -224,6 +262,7 @@ async def share_auth(nid: int, request: Request,
                      webdav_pw_scope:  str = Form(""),
                      https_auth_mode:  str = Form("off"),
                      https_pw_scope:   str = Form(""),
+                     sftp_auth_mode:   str = Form("off"),
                      csrf_token:       str = Form(...),
                      user: dict = Depends(require_role(["VCC_USER", "ZA_USER"]))):
     """Set a share's authentication for BOTH channels — WebDAV (mount) and direct HTTPS
@@ -236,6 +275,7 @@ async def share_auth(nid: int, request: Request,
     n = await _active_share(nid, user)
     wmode, wscope = _validate_webdav_auth(webdav_auth_mode, webdav_pw_scope)
     hmode, hscope = _validate_https_auth(https_auth_mode, https_pw_scope)
+    smode = _validate_sftp_auth(sftp_auth_mode)
 
     need_shared  = (wmode == "app_password" and wscope == "shared") or \
                    (hmode == "app_password" and hscope == "shared")
@@ -247,8 +287,8 @@ async def share_auth(nid: int, request: Request,
         async with conn.transaction():
             await conn.execute(
                 """UPDATE txhub_shares SET webdav_auth_mode=$1, webdav_pw_scope=$2,
-                        https_auth_mode=$3, https_pw_scope=$4 WHERE id=$5""",
-                wmode, wscope, hmode, hscope, nid)
+                        https_auth_mode=$3, https_pw_scope=$4, sftp_auth_mode=$5 WHERE id=$6""",
+                wmode, wscope, hmode, hscope, smode, nid)
             if need_shared and not n["webdav_pw_hash"]:
                 shared_secret = webdav_pw.generate()
                 await conn.execute("UPDATE txhub_shares SET webdav_pw_hash=$1, webdav_pw_enc=$2 WHERE id=$3",
@@ -260,10 +300,11 @@ async def share_auth(nid: int, request: Request,
     await audit.record("share.auth", category=audit.ADMIN, target=n["share_dir"],
                        target_type="share", target_id=nid,
                        detail={"webdav_auth_mode": wmode, "webdav_pw_scope": wscope,
-                               "https_auth_mode": hmode, "https_pw_scope": hscope},
+                               "https_auth_mode": hmode, "https_pw_scope": hscope,
+                               "sftp_auth_mode": smode},
                        **audit.ctx(request, user))
     out = {"status": "success", "webdav_auth_mode": wmode, "webdav_pw_scope": wscope,
-           "https_auth_mode": hmode, "https_pw_scope": hscope}
+           "https_auth_mode": hmode, "https_pw_scope": hscope, "sftp_auth_mode": smode}
     if shared_secret:
         out["webdav_password"] = shared_secret
     return out
@@ -394,6 +435,15 @@ async def share_access_mode(nid: int, request: Request, access_mode: str = Form(
     amode = (access_mode or "ro").strip().lower()
     if amode not in ("ro", "rw"):
         raise HTTPException(status_code=400, detail="access_mode must be 'ro' or 'rw'")
+    # Turning uploads ON provisions the incoming/ drop folder (idempotent) with the current recipient
+    # ACL, so it appears in recipients' browse/mount. Turning them OFF leaves it in place (harmless;
+    # any approved uploads it holds stay readable, and re-enabling reuses it).
+    if amode == "rw":
+        owner_uname = (n["created_by"] or "").split("@", 1)[0] or _uname(user)
+        ok, ierr = await txhub_ensure_incoming(n["share_dir"], [], list(n["recipient_groups"]), owner=owner_uname)
+        if not ok:
+            code = 502 if (ierr or "").startswith("lister unreachable") else 400
+            raise HTTPException(status_code=code, detail=f"Could not create the upload folder: {ierr or 'unknown error'}")
     await db.pg_pool.execute("UPDATE txhub_shares SET access_mode=$1 WHERE id=$2", amode, nid)
     await audit.record("share.access_mode", category=audit.ADMIN, target=n["share_dir"],
                        target_type="share", target_id=nid, detail={"access_mode": amode},
@@ -402,8 +452,23 @@ async def share_access_mode(nid: int, request: Request, access_mode: str = Form(
 
 
 # ── Gated uploads: recipient contributes → quarantine → AV scan → pending ────
+TXHUB_INCOMING = "incoming"        # the ONLY writable folder in a R/W share (mirrors the broker)
+
+
 def _clean_rel(p: str) -> str:
     return "/".join(seg for seg in (p or "").strip().split("/") if seg not in ("", ".", ".."))
+
+
+def _incoming_dest(rel: str) -> str:
+    """Normalize a cleaned upload rel-path to live UNDER the share's incoming/ folder — the sole
+    writable area of a R/W share. A leading 'incoming/' the client already included is folded in (not
+    doubled). Raises 400 if nothing but the folder is left (no filename)."""
+    parts = [seg for seg in _clean_rel(rel).split("/") if seg]
+    if parts and parts[0] == TXHUB_INCOMING:
+        parts = parts[1:]
+    if not parts:
+        raise HTTPException(status_code=400, detail="Upload has no filename")
+    return TXHUB_INCOMING + "/" + "/".join(parts)
 
 
 async def _ingest_upload(share_id, share_dir, uname, dest_rel, channel, data, ip=None):
@@ -442,8 +507,8 @@ async def share_upload(nid: int, request: Request, file: UploadFile = File(...),
                        path: str = Form(""), csrf_token: str = Form(...),
                        user: dict = Depends(require_session)):
     """Portal channel: a recipient contributes a file into a R/W share. It is quarantined +
-    AV/EDR-scanned and does NOT appear in the share until an internal reviewer approves it. `path`
-    is the target FOLDER the uploader picks inside the share; the file keeps its own name."""
+    AV/EDR-scanned and does NOT appear in the share until an internal reviewer approves it. Writes are
+    confined to the share's incoming/ folder: `path` is an optional subfolder WITHIN incoming/."""
     if not verify_csrf(request, csrf_token):
         raise HTTPException(status_code=403, detail="CSRF check failed")
     n = await db.pg_pool.fetchrow(
@@ -459,7 +524,7 @@ async def share_upload(nid: int, request: Request, file: UploadFile = File(...),
         raise HTTPException(status_code=403, detail="You are not a recipient of this share")
     filename = os.path.basename(file.filename or "upload.bin") or "upload.bin"
     folder   = _clean_rel(path)
-    dest_rel = f"{folder}/{filename}" if folder else filename
+    dest_rel = _incoming_dest(f"{folder}/{filename}" if folder else filename)
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
@@ -490,6 +555,11 @@ async def internal_upload(request: Request):
         raise HTTPException(status_code=404, detail="unknown share")
     if (row["access_mode"] or "ro") != "rw":
         raise HTTPException(status_code=403, detail="This share is read-only")
+    # Mount/CLI carry an explicit destination path; a R/W share only accepts writes into incoming/.
+    # (The portal channel auto-scopes; here we reject an out-of-incoming target with a clear error.)
+    if (dest_rel.split("/", 1)[0] if dest_rel else "") != TXHUB_INCOMING:
+        raise HTTPException(status_code=403, detail="Uploads must go into the share's 'incoming/' folder")
+    dest_rel = _incoming_dest(dest_rel)
     data = await request.body()
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
@@ -577,9 +647,9 @@ async def reject_upload(uid: int, request: Request, comment: str = Form(""),
 async def shares_list(request: Request, user: dict = Depends(require_role(["VCC_USER", "ZA_USER"]))):
     # Team view: every internal VCC/ZA sees ALL active shares (not just their own), with the creator.
     rows = await db.pg_pool.fetch(
-        """SELECT n.id, n.name, n.volume, n.slug, n.recipient_users, n.recipient_groups,
+        """SELECT n.id, n.name, n.volume, n.slug, n.recipient_users, n.recipient_groups, n.recipient_orgs,
                   n.created_at, n.created_by, n.webdav_auth_mode, n.webdav_pw_scope,
-                  n.https_auth_mode, n.https_pw_scope, n.access_mode,
+                  n.https_auth_mode, n.https_pw_scope, n.access_mode, n.sftp_auth_mode,
                   (SELECT count(*)      FROM links l WHERE l.share_id = n.id AND l.status='active'
                      AND l.expires_at > now())                                    AS active_links,
                   (SELECT max(expires_at) FROM links l WHERE l.share_id = n.id AND l.status='active'
@@ -592,6 +662,7 @@ async def shares_list(request: Request, user: dict = Depends(require_role(["VCC_
         # Readable, user-facing folder path (e.g. /fz21/txhub_shares/seed-denso-b).
         "location": f"{(r['volume'] or '').rstrip('/')}/{TXHUB_SHARES_DIR}/{r['slug']}",
         "recipient_users": list(r["recipient_users"]), "recipient_groups": list(r["recipient_groups"]),
+        "recipient_orgs": list(r["recipient_orgs"]),
         "active_links": r["active_links"],
         # The current publish window's expiry (when published) and whether it was ever published.
         "expires_at": r["active_expires"].isoformat() if r["active_expires"] else None,
@@ -601,6 +672,7 @@ async def shares_list(request: Request, user: dict = Depends(require_role(["VCC_
         "https_auth_mode": r["https_auth_mode"] or "off",
         "https_pw_scope": r["https_pw_scope"],
         "access_mode": r["access_mode"] or "ro",
+        "sftp_auth_mode": r["sftp_auth_mode"] or "off",
         "created_by": (r["created_by"] or "").split("@", 1)[0],
         "created_at": r["created_at"].isoformat() if r["created_at"] else None,
     } for r in rows]}
@@ -636,6 +708,7 @@ async def share_get(nid: int, request: Request, path: str = "",
     return {
         "id": n["id"], "name": n["name"], "share_dir": base, "path": rel, "volume": n["volume"],
         "recipient_users": list(n["recipient_users"]), "recipient_groups": list(n["recipient_groups"]),
+        "recipient_orgs": list(n["recipient_orgs"]),
         "active_links": active_links or 0,
         "files": files, "error": err,
     }
@@ -729,42 +802,31 @@ async def share_remove(nid: int, request: Request,
     return {"status": "success", "removed": removed}
 
 
-@router.post("/action/share/{nid}/recipients")
-async def share_recipients(nid: int, request: Request,
-                           recipient_users: str = Form(""), recipient_groups: str = Form(""),
-                           csrf_token: str = Form(...),
-                           user: dict = Depends(require_role(["VCC_USER", "ZA_USER"]))):
-    """Edit a share's recipients. Removing is always safe (revoke the dir ACL). ADDING re-runs the
-    Amt-02 read-check over the source ledger for the *new* principals and drops (unlinks) any file
-    they can't read at its origin — so a hardlink never grants an added recipient access they lack.
-    The ACL is recomputed on the share's DIRECTORIES only, never the hardlinked files."""
-    if not verify_csrf(request, csrf_token):
-        raise HTTPException(status_code=403, detail="CSRF check failed")
-    n = await _active_share(nid, user)
-    new_users  = _parse_users(recipient_users)
-    new_groups = _parse_groups(recipient_groups)
-    if not new_users and not new_groups:
-        raise HTTPException(status_code=400, detail="A share needs at least one recipient")
-    old_users, old_groups = list(n["recipient_users"]), list(n["recipient_groups"])
-    add_users  = [u for u in new_users  if u not in old_users]
+async def _apply_share_groups(n, new_groups, request, user, *, new_org_ids=None):
+    """Re-materialize a share's recipient GROUPS to `new_groups`: Amt-02 re-check the newly-added
+    groups over the source ledger (unlink any file they can't read at origin), re-ACL the share
+    DIRECTORIES only (never the hardlinked files), then persist recipient_groups on the share and its
+    active links. When new_org_ids is given, also updates recipient_orgs (recipients editor); the org
+    sweep passes None (orgs unchanged). Shared by share_recipients + the org sweep. Returns
+    {dropped, added, removed}."""
+    nid = n["id"]
+    old_groups = list(n["recipient_groups"])
     add_groups = [g for g in new_groups if g not in old_groups]
-    rm_users   = [u for u in old_users  if u not in new_users]
     rm_groups  = [g for g in old_groups if g not in new_groups]
-
+    owner_uname = (n["created_by"] or "").split("@", 1)[0] or _uname(user)
     dropped = []
-    if add_users or add_groups:
+    if add_groups:
         led = await db.pg_pool.fetch(
             "SELECT rel_path, source_path FROM txhub_share_files WHERE share_id=$1", nid)
         if not led:
-            # No ledger: safe only if the share is genuinely empty (nothing to leak). If it has
-            # content but predates the ledger, we can't re-verify origins — refuse the add.
-            owner_uname = (n["created_by"] or "").split("@", 1)[0] or _uname(user)
+            # No ledger: safe only if the share is genuinely empty. If it has content but predates the
+            # ledger, we can't re-verify origins — refuse the add.
             entries, _e = await nfs_list(owner_uname, n["share_dir"])
             if entries:
                 raise HTTPException(status_code=409,
                     detail="This share predates change tracking; adding recipients isn't supported — recreate it.")
         else:
-            data, err = await txhub_precheck([r["source_path"] for r in led], add_users, add_groups, False)
+            data, err = await txhub_precheck([r["source_path"] for r in led], [], add_groups, False)
             if err or data is None:
                 code = 502 if (err or "").startswith("lister unreachable") else 400
                 raise HTTPException(status_code=code, detail=f"Recipient re-check failed: {err or 'unknown error'}")
@@ -778,22 +840,43 @@ async def share_recipients(nid: int, request: Request,
                         "DELETE FROM txhub_share_files WHERE share_id=$1 AND rel_path = ANY($2::text[])",
                         nid, removed)
                     dropped = removed
-
-    owner_uname = (n["created_by"] or "").split("@", 1)[0] or _uname(user)
-    ok, err = await txhub_setacl(n["share_dir"], new_users, new_groups, owner=owner_uname,
-                                 remove_users=rm_users, remove_groups=rm_groups)
+    ok, err = await txhub_setacl(n["share_dir"], [], new_groups, owner=owner_uname, remove_groups=rm_groups)
     if not ok:
         code = 502 if (err or "").startswith("lister unreachable") else 400
         raise HTTPException(status_code=code, detail=f"Could not update access: {err or 'unknown error'}")
+    if new_org_ids is not None:
+        await db.pg_pool.execute(
+            "UPDATE txhub_shares SET recipient_groups=$1, recipient_orgs=$2, recipient_users='{}' WHERE id=$3",
+            new_groups, new_org_ids, nid)
+    else:
+        await db.pg_pool.execute("UPDATE txhub_shares SET recipient_groups=$1 WHERE id=$2", new_groups, nid)
     await db.pg_pool.execute(
-        "UPDATE txhub_shares SET recipient_users=$1, recipient_groups=$2 WHERE id=$3",
-        new_users, new_groups, nid)
+        "UPDATE links SET recipient_groups=$1 WHERE share_id=$2 AND status='active'", new_groups, nid)
+    return {"dropped": dropped, "added": add_groups, "removed": rm_groups}
+
+
+@router.post("/action/share/{nid}/recipients")
+async def share_recipients(nid: int, request: Request,
+                           recipient_orgs: str = Form(""),
+                           csrf_token: str = Form(...),
+                           user: dict = Depends(require_role(["VCC_USER", "ZA_USER"]))):
+    """Edit which ORGANISATIONS a share is handed to. Recipient groups are re-derived from the orgs;
+    adding groups re-runs the Amt-02 read-check (dropping files the new members can't read at origin),
+    and the ACL is recomputed on the share DIRECTORIES only, never the hardlinked files."""
+    if not verify_csrf(request, csrf_token):
+        raise HTTPException(status_code=403, detail="CSRF check failed")
+    n = await _active_share(nid, user)
+    org_ids = _parse_org_ids(recipient_orgs)
+    if not org_ids:
+        raise HTTPException(status_code=400, detail="A share needs at least one organisation")
+    new_groups = await _org_groups(org_ids)
+    res = await _apply_share_groups(n, new_groups, request, user, new_org_ids=org_ids)
     await audit.record("share.recipients", category=audit.ADMIN, target=n["share_dir"],
                        target_type="share", target_id=nid,
-                       detail={"added": add_users + add_groups, "removed": rm_users + rm_groups,
-                               "dropped": dropped}, **audit.ctx(request, user))
-    return {"status": "success", "recipient_users": new_users, "recipient_groups": new_groups,
-            "dropped": dropped}
+                       detail={"orgs": org_ids, "added": res["added"], "removed": res["removed"],
+                               "dropped": res["dropped"]}, **audit.ctx(request, user))
+    return {"status": "success", "recipient_orgs": org_ids, "recipient_groups": new_groups,
+            "dropped": res["dropped"]}
 
 
 @router.post("/action/share/{nid}/send")

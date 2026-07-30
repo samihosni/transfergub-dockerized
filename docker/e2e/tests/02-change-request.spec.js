@@ -1,9 +1,10 @@
-const { test, expect, seedShare } = require('../fixtures/auth');
+const { test, expect, seedShare, shareRequestsEnabled } = require('../fixtures/auth');
 
 // A Thales partner asks for a recipient to be added to a share; a VCC curator reviews the pre-filled
 // editor and marks it approved; the partner sees the approved outcome.
 test('partner submits a change request and a curator approves it', async ({ actor }) => {
   const owner    = await actor('bouchmel');  // seeds the share
+  test.skip(!(await shareRequestsEnabled(owner.context)), 'share change-requests disabled (FEX_SHARE_REQUESTS_ENABLED=false)');
   const partner  = await actor('3puser');    // requester (thales)
   const reviewer = await actor('pieles');    // VCC reviewer
 

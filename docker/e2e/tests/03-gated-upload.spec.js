@@ -27,8 +27,10 @@ test('partner upload is gated, approved by a curator, then appears in the share'
   await upRow.getByRole('button', { name: /approve/i }).click();
   await expect(curator.page.locator('#toast')).toContainText(/approved|promoted/i, { timeout: 15000 });
 
-  // ── Partner re-opens the share and now sees the promoted file ──
+  // ── Partner re-opens the share; the promoted file now lives in the incoming/ folder ──
   await partner.page.locator('#nb-close').click();
   await partner.page.locator('.xs-card', { hasText: name }).getByRole('button', { name: /open/i }).first().click();
+  await expect(partner.page.locator('#nb-list')).toContainText('incoming', { timeout: 15000 });
+  await partner.page.locator('#nb-list .nb-name.nav', { hasText: 'incoming' }).click();
   await expect(partner.page.locator('#nb-list')).toContainText(fname, { timeout: 15000 });
 });

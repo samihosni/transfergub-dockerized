@@ -361,6 +361,7 @@ def _propfind_as_user(uid, gid, gids, path, depth):
 # hardlink / setfacl txhub-owned directories. The hardlink shares the SOURCE inode,
 # so the kernel still enforces the source file's own ACL on every read (Amt-02).
 TXHUB_DIRNAME = "txhub_shares"
+TXHUB_INCOMING = "incoming"                                     # the ONLY writable folder in a R/W share
 _TXHUB_NS_RE  = re.compile(r"/txhub_shares/[A-Za-z0-9_-]+/?$")   # a share dir, one level under txhub_shares
 _TXHUB_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")       # readable share-dir name (apihub-supplied)
 
@@ -482,6 +483,12 @@ def _txhub_promote(quarantine_path, share_dir, dest_rel, users, groups, owner=No
     target = os.path.realpath(os.path.join(base, (dest_rel or "").lstrip("/")))
     if not (target == base or target.startswith(base + os.sep)) or target == base:
         return 403, {"error": "invalid destination"}
+    # A R/W share only accepts writes inside its incoming/ drop folder — this is the authoritative
+    # guard (promotion runs as root, so the FS write-bits don't constrain it). apihub already forces
+    # the prefix at ingest; here it can't be bypassed. The target must be a file BELOW incoming/.
+    inc = os.path.join(base, TXHUB_INCOMING)
+    if not target.startswith(inc + os.sep):
+        return 403, {"error": "uploads must target the incoming/ folder"}
     if os.path.exists(target):
         return 409, {"error": "destination already exists (add-only)"}
 
@@ -510,6 +517,25 @@ def _txhub_promote(quarantine_path, share_dir, dest_rel, users, groups, owner=No
     except Exception:                                              # noqa: BLE001
         pass
     return 200, {"promoted": os.path.relpath(target, base)}
+
+
+def _txhub_ensure_incoming(share_dir, users, groups, owner=None):
+    """Create a R/W share's incoming/ drop folder (idempotent) and give the recipients the same
+    traverse+read (r-x) ACL as the rest of the share, so they can see approved uploads. incoming/ is
+    the ONLY place a recipient may write into — enforced at ingest (apihub) and promote (above)."""
+    if not _TXHUB_NS_RE.search(share_dir or ""):
+        return 400, {"error": "not a share dir"}
+    base = os.path.realpath(share_dir)
+    if not os.path.isdir(base):
+        return 404, {"error": "share missing"}
+    inc = os.path.join(base, TXHUB_INCOMING)
+    if not os.path.isdir(inc):
+        os.makedirs(inc, mode=0o700, exist_ok=True)
+        os.chown(inc, 0, 0); os.chmod(inc, 0o700)                   # root-owned; access is ACL-gated
+    spec = _txhub_acl_spec(users, groups, owner)                    # r-x for recipients (+ owner browse)
+    if spec:
+        _txhub_setfacl(spec, [inc])
+    return 200, {"incoming": os.path.relpath(inc, base)}
 
 
 def _txhub_principals(users, groups):
@@ -1032,7 +1058,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._txhub_quarantine_write(u)
         if p not in ("/txhub/share", "/txhub/add", "/txhub/reap",
                      "/txhub/precheck", "/txhub/remove", "/txhub/setacl",
-                     "/txhub/scan", "/txhub/promote", "/txhub/quarantine-remove"):
+                     "/txhub/scan", "/txhub/promote", "/txhub/quarantine-remove",
+                     "/txhub/ensure-incoming"):
             return self._json(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length", 0) or 0)
         try:
@@ -1065,6 +1092,8 @@ class Handler(BaseHTTPRequestHandler):
                                            body.get("dest_rel") or "", users, groups, owner)
             elif p == "/txhub/quarantine-remove":    # discard a rejected/consumed upload
                 code, res = _txhub_quarantine_remove(body.get("path") or "")
+            elif p == "/txhub/ensure-incoming":      # create+ACL a R/W share's incoming/ drop folder
+                code, res = _txhub_ensure_incoming(body.get("share_dir") or "", users, groups, owner)
             else:
                 code, res = _txhub_reap(body.get("share_dir") or "")
         except subprocess.CalledProcessError as ex:                 # setfacl (e.g. unknown principal)

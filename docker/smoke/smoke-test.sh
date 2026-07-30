@@ -85,6 +85,19 @@ curl -sk --max-time 3 -o /dev/null "http://localhost:${APP_PORT}/health" 2>/dev/
 
 echo "== 5. share link create + download (datamover, token-gated)"
 CSRF=$(awk '/fex_csrf/{print $7}' "$JB")
+
+# Shares target ORGANISATIONS (named bundles of directory groups), not raw groups. The seeded per-
+# partner orgs are 1:1 with a directory group (03-organizations.sql). g2o converts a group-CSV (what
+# the recipiency tests express) into the org-id CSV to pass as recipient_orgs, resolving each group to
+# the single-group org that bundles it. (Kept bash-3.2 compatible: no associative arrays.)
+ORGS_JSON=$(curl -sk -b "$JB" "$INTERNAL/api/orgs")
+g2o() { echo "$ORGS_JSON" | python3 -c 'import sys,json
+single={o["groups"][0]: o["id"] for o in json.load(sys.stdin).get("orgs",[]) if len(o.get("groups",[]))==1}
+print(",".join(str(single[g]) for g in sys.argv[1].split(",") if g in single))' "$1"; }
+OID_THALES=$(g2o grp-3pp-thales); OID_SAAB=$(g2o grp-3pp-saab); OID_HPE=$(g2o hpe-access)
+
+# Postgres query helper (share_dir lookups, ledger checks) — defined early so any section can use it.
+NSPSQL="docker compose exec -T postgres psql -U ${POSTGRES_USER:-fex_api} -d ${POSTGRES_DB:-fexdb} -tAc"
 LINK=$(curl -sk -b "$JB" \
   --data-urlencode "file_path=/mnt/remote_tmp/public/readme.txt" \
   --data-urlencode "link_type=https" \
@@ -166,7 +179,7 @@ check "$(curl -sk -o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 1' $DAVU
 echo "== 5c-bis. per-share WebDAV auth mode: app-passwords (same directory login, our secret)"
 DAVBASE="https://localhost:${FEX_DATAMOVER_PORT:-9445}/dav"
 # --- app_password + SHARED: one secret for the whole share, returned once at create ---
-APS=$(curl -sk -b "$JB" --data-urlencode "name=AppPw shared" --data-urlencode "recipient_groups=grp-3pp-thales" \
+APS=$(curl -sk -b "$JB" --data-urlencode "name=AppPw shared" --data-urlencode "recipient_orgs=$OID_THALES" \
   --data-urlencode "volume=/fz21" --data-urlencode "webdav_auth_mode=app_password" \
   --data-urlencode "webdav_pw_scope=shared" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new")
 has '"webdav_password"' "$APS" "app_password+shared: share returns a one-time secret at creation"
@@ -187,7 +200,7 @@ APS_REVEAL2=$(curl -sk -b "$J3" "$EXTERNAL/action/share/$APS_ID/shared-webdav-pa
 check "$APS_REVEAL2" "$APS_PW2" "app_password+shared: after the curator rotates, the recipient reveals the NEW secret"
 no "$APS_PW" "$APS_REVEAL2" "app_password+shared: the rotated reveal is no longer the old secret"
 # --- app_password + PER_RECIPIENT: each recipient self-issues their own secret ---
-APR=$(curl -sk -b "$JB" --data-urlencode "name=AppPw peruser" --data-urlencode "recipient_groups=grp-3pp-thales" \
+APR=$(curl -sk -b "$JB" --data-urlencode "name=AppPw peruser" --data-urlencode "recipient_orgs=$OID_THALES" \
   --data-urlencode "volume=/fz21" --data-urlencode "webdav_auth_mode=app_password" \
   --data-urlencode "webdav_pw_scope=per_recipient" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new")
 no '"webdav_password"' "$APR" "app_password+per_recipient: NO shared secret minted at creation"
@@ -205,7 +218,7 @@ check "$(curl -sk -b "$J3" -o /dev/null -w '%{http_code}' "$EXTERNAL/action/shar
 
 echo "== 5c-ter. per-share HTTPS direct-download auth (independent of WebDAV; single file + archive)"
 DMBASE="https://localhost:${FEX_DATAMOVER_PORT:-9445}"
-mkshare() { curl -sk -b "$JB" "$@" --data-urlencode "recipient_groups=grp-3pp-thales" --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new"; }
+mkshare() { curl -sk -b "$JB" "$@" --data-urlencode "recipient_orgs=$OID_THALES" --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new"; }
 addf()   { curl -sk -b "$JB" -o /dev/null --data-urlencode "paths=$2" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$1/add"; }
 pub()    { curl -sk -b "$JB" --data-urlencode "ttl_h=24" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$1/send" | grep -oE '"token":"[^"]+"' | sed 's/.*":"//;s/"//'; }
 # (a) https_auth_mode = sssd (directory password). 'off' is the default, so enable it.
@@ -314,23 +327,33 @@ upid() { echo "$1" | grep -oE '"upload_id":[0-9]+' | grep -oE '[0-9]+'; }
 # R/W share, published, HTTPS=sssd so the recipient can download promoted files
 RW=$(mkshare --data-urlencode "name=RW inbox" --data-urlencode "access_mode=rw" --data-urlencode "https_auth_mode=sssd")
 RW_ID=$(jid "$RW"); RW_TOK=$(setup "$RW_ID")
+# A R/W share provisions an incoming/ drop folder (the ONLY writable location) with the recipient ACL.
+RW_DIR=$($NSPSQL "SELECT share_dir FROM txhub_shares WHERE id=$RW_ID")
+has 'group:grp-3pp-thales' "$(docker compose exec -T storage-broker getfacl -p "$RW_DIR/incoming" 2>/dev/null)" "R/W share has an incoming/ folder carrying the recipient ACL"
+# portal upload: path is a subfolder WITHIN incoming/ (auto-scoped there)
 CU=$(curl -sk -b "$J3" -F "file=@$UPLD/clean.txt" -F "path=reports" -F "csrf_token=$CSRF3" "$EXTERNAL/action/share/$RW_ID/upload")
 has '"status":"pending"' "$CU" "clean upload -> quarantined + scanned clean -> pending review"
+has '"file":"incoming/reports/clean.txt"' "$CU" "portal upload is confined to incoming/ (reported dest)"
 CU_ID=$(upid "$CU")
-check "$(curl -sk -o /dev/null -w '%{http_code}' -u 3puser:fexdemo "$DMBASE/share-file/$RW_TOK?path=reports/clean.txt")" 404 "a pending upload is NOT in the share yet (not downloadable)"
+check "$(curl -sk -o /dev/null -w '%{http_code}' -u 3puser:fexdemo "$DMBASE/share-file/$RW_TOK?path=incoming/reports/clean.txt")" 404 "a pending upload is NOT in the share yet (not downloadable)"
 EU=$(curl -sk -b "$J3" -F "file=@$UPLD/eicar.txt" -F "path=" -F "csrf_token=$CSRF3" "$EXTERNAL/action/share/$RW_ID/upload")
 has '"status":"infected"' "$EU" "EICAR test-virus upload -> scanner flags infected (auto-discarded)"
 has 'Eicar' "$EU" "the AV engine reports the EICAR signature"
-has 'reports/clean.txt' "$(curl -sk -b "$JB" "$INTERNAL/api/uploads")" "internal upload queue shows the pending contribution"
+has 'incoming/reports/clean.txt' "$(curl -sk -b "$JB" "$INTERNAL/api/uploads")" "internal upload queue shows the pending contribution (under incoming/)"
 has '"status":"approved"' "$(curl -sk -b "$JB" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/upload/$CU_ID/approve")" "VCC approves -> lister promotes it into the share"
-has 'Acme partner contribution' "$(curl -sk -u 3puser:fexdemo "$DMBASE/share-file/$RW_TOK?path=reports/clean.txt")" "promoted file is now downloadable by the recipient (served setuid)"
+has 'Acme partner contribution' "$(curl -sk -u 3puser:fexdemo "$DMBASE/share-file/$RW_TOK?path=incoming/reports/clean.txt")" "promoted file is now downloadable by the recipient (served setuid)"
 # add-only: a colliding upload can't overwrite the promoted/curated file
 CU2=$(curl -sk -b "$J3" -F "file=@$UPLD/clean.txt" -F "path=reports" -F "csrf_token=$CSRF3" "$EXTERNAL/action/share/$RW_ID/upload"); CU2_ID=$(upid "$CU2")
 check "$(curl -sk -o /dev/null -w '%{http_code}' -b "$JB" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/upload/$CU2_ID/approve")" 409 "add-only: approving a colliding path -> 409 (never overwrites existing content)"
 has '"status":"rejected"' "$(curl -sk -b "$JB" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/upload/$CU2_ID/reject")" "VCC can reject an upload (quarantine discarded)"
 # R/O shares refuse uploads; non-recipients refused
 RO_ID=$(jid "$(mkshare --data-urlencode "name=RO noupload")")
+RO_DIR=$($NSPSQL "SELECT share_dir FROM txhub_shares WHERE id=$RO_ID")
+docker compose exec -T storage-broker test -d "$RO_DIR/incoming" && bad "R/O share should NOT have an incoming/ folder" || ok "R/O share has NO incoming/ folder (uploads are off)"
 check "$(curl -sk -o /dev/null -w '%{http_code}' -b "$J3" -F "file=@$UPLD/clean.txt" -F "path=" -F "csrf_token=$CSRF3" "$EXTERNAL/action/share/$RO_ID/upload")" 403 "R/O share refuses uploads -> 403"
+# Flipping a share to R/W provisions its incoming/ folder on demand (idempotent).
+curl -sk -b "$JB" -o /dev/null --data-urlencode "access_mode=rw" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RO_ID/access-mode"
+docker compose exec -T storage-broker test -d "$RO_DIR/incoming" && ok "flipping a share to R/W creates its incoming/ folder" || bad "flip to R/W did not create incoming/"
 JSB="$TMP/saab-up.jar"; sso_login "$JSB" "$EXTERNAL" saabuser fexdemo >/dev/null; CSRFSB=$(awk '/fex_csrf/{print $7}' "$JSB")
 check "$(curl -sk -o /dev/null -w '%{http_code}' -b "$JSB" -F "file=@$UPLD/clean.txt" -F "path=" -F "csrf_token=$CSRFSB" "$EXTERNAL/action/share/$RW_ID/upload")" 403 "a non-recipient cannot upload to a R/W share -> 403"
 for qid in "$RW_ID" "$RO_ID"; do curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$qid/delete"; done
@@ -341,15 +364,18 @@ RWC_TOK=$(setup "$RWC_ID")
 pendid() { curl -sk -b "$JB" "$INTERNAL/api/uploads" | python3 -c 'import sys,json,os
 for u in json.load(sys.stdin)["uploads"]:
  if u["file"]==os.environ["F"] and u["status"]=="pending": print(u["id"]); break'; }
-# WebDAV PUT (a mount drag-drop is diverted to quarantine, not written into the share)
-has '"status":"pending"' "$(curl -sk -u 3puser:fexdemo -T "$UPLD/clean.txt" "$DMBASE/dav/$RWC_TOK/inbox/dav.txt")" "WebDAV PUT into a R/W share -> quarantined + scanned -> pending"
+# WebDAV PUT (a mount drag-drop is diverted to quarantine, not written into the share) — must target incoming/
+has '"status":"pending"' "$(curl -sk -u 3puser:fexdemo -T "$UPLD/clean.txt" "$DMBASE/dav/$RWC_TOK/incoming/dav.txt")" "WebDAV PUT into incoming/ -> quarantined + scanned -> pending"
 # CLI upload (curl -T over the https channel)
-has '"status":"pending"' "$(curl -sk -u 3puser:fexdemo -T "$UPLD/clean.txt" "$DMBASE/share-upload/$RWC_TOK/inbox/cli.txt")" "CLI upload (curl -T) into a R/W share -> pending"
+has '"status":"pending"' "$(curl -sk -u 3puser:fexdemo -T "$UPLD/clean.txt" "$DMBASE/share-upload/$RWC_TOK/incoming/cli.txt")" "CLI upload (curl -T) into incoming/ -> pending"
+# A write OUTSIDE incoming/ is refused on both explicit-path channels (the whole point of the feature).
+check "$(curl -sk -o /dev/null -w '%{http_code}' -u 3puser:fexdemo -T "$UPLD/clean.txt" "$DMBASE/dav/$RWC_TOK/reports/nope.txt")" 403 "WebDAV PUT OUTSIDE incoming/ -> 403 (writes confined to incoming/)"
+check "$(curl -sk -o /dev/null -w '%{http_code}' -u 3puser:fexdemo -T "$UPLD/clean.txt" "$DMBASE/share-upload/$RWC_TOK/reports/nope.txt")" 403 "CLI upload OUTSIDE incoming/ -> 403 (writes confined to incoming/)"
 # approve both, then the recipient can download the promoted contributions
-curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/upload/$(F=inbox/dav.txt pendid)/approve"
-curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/upload/$(F=inbox/cli.txt pendid)/approve"
-has 'Acme partner' "$(curl -sk -u 3puser:fexdemo "$DMBASE/share-file/$RWC_TOK?path=inbox/dav.txt")" "WebDAV-uploaded file is downloadable after approval (setuid)"
-has 'Acme partner' "$(curl -sk -u 3puser:fexdemo "$DMBASE/share-file/$RWC_TOK?path=inbox/cli.txt")" "CLI-uploaded file is downloadable after approval (setuid)"
+curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/upload/$(F=incoming/dav.txt pendid)/approve"
+curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/upload/$(F=incoming/cli.txt pendid)/approve"
+has 'Acme partner' "$(curl -sk -u 3puser:fexdemo "$DMBASE/share-file/$RWC_TOK?path=incoming/dav.txt")" "WebDAV-uploaded file is downloadable after approval (setuid)"
+has 'Acme partner' "$(curl -sk -u 3puser:fexdemo "$DMBASE/share-file/$RWC_TOK?path=incoming/cli.txt")" "CLI-uploaded file is downloadable after approval (setuid)"
 # R/O shares refuse both write channels; non-recipients refused
 ROC_ID=$(jid "$(mkshare --data-urlencode "name=RO channels" --data-urlencode "webdav_auth_mode=sssd" --data-urlencode "https_auth_mode=sssd")"); ROC_TOK=$(setup "$ROC_ID")
 check "$(curl -sk -o /dev/null -w '%{http_code}' -u 3puser:fexdemo -T "$UPLD/clean.txt" "$DMBASE/dav/$ROC_TOK/x.txt")" 403 "WebDAV PUT to a R/O share -> 403"
@@ -437,8 +463,7 @@ sleep 30
 docker compose exec -T storage-broker sh -c "test ! -e '$TXNS2'" && ok "reaper swept an expired txhub share" || bad "expired share not swept by the reaper"
 
 echo "== 5f. first-class shares (create → add → share → delete; ACL pre-check on add)"
-NSPSQL="docker compose exec -T postgres psql -U ${POSTGRES_USER:-fex_api} -d ${POSTGRES_DB:-fexdb} -tAc"
-NSR=$(curl -sk -b "$JB" --data-urlencode "name=Acme Q3" --data-urlencode "recipient_groups=grp-3pp-thales" \
+NSR=$(curl -sk -b "$JB" --data-urlencode "name=Acme Q3" --data-urlencode "recipient_orgs=$OID_THALES" \
   --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new")
 has '"status":"success"' "$NSR" "share created (empty, group recipient)"
 NSID=$(echo "$NSR" | grep -oE '"id":[0-9]+' | head -1 | grep -oE '[0-9]+')
@@ -468,7 +493,7 @@ docker compose exec -T storage-broker sh -c "test ! -e '$NSDIR'" && ok "delete r
 docker compose exec -T storage-broker sh -c "test -e /mnt/remote_tmp/public/readme.txt" && ok "source file survived the share delete" || bad "source gone after share delete"
 
 echo "== 5g. share recipient explorer (browse + download, setuid as the caller, confined)"
-GID=$(curl -sk -b "$JB" --data-urlencode "name=Acme browse" --data-urlencode "recipient_groups=grp-3pp-thales" \
+GID=$(curl -sk -b "$JB" --data-urlencode "name=Acme browse" --data-urlencode "recipient_orgs=$OID_THALES" \
   --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
 curl -sk -b "$JB" -o /dev/null --data-urlencode "paths=/mnt/remote_tmp/public/readme.txt" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$GID/add"
 GTOKN=$(curl -sk -b "$JB" --data-urlencode "ttl_h=24" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$GID/send" | grep -oE '"token":"[^"]+"' | sed 's/.*":"//;s/"//')
@@ -551,7 +576,7 @@ mkshare() {  # <name> <recipient_groups csv> — round-robins the volume AND the
   local vol=${SEED_VOLS[$((i % ${#SEED_VOLS[@]}))]}
   local j=${SEED_JARS[$((i % ${#SEED_JARS[@]}))]} c=${SEED_CSRFS[$((i % ${#SEED_CSRFS[@]}))]}
   local sid
-  sid=$(curl -sk -b "$j" --data-urlencode "name=$1" --data-urlencode "recipient_groups=$2" \
+  sid=$(curl -sk -b "$j" --data-urlencode "name=$1" --data-urlencode "recipient_orgs=$(g2o "$2")" \
         --data-urlencode "volume=$vol" \
         --data-urlencode "csrf_token=$c" "$INTERNAL/action/share/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
   [ -n "$sid" ] || { bad "seed share create failed: $1"; return 1; }
@@ -590,7 +615,7 @@ no  'SEED thales A'                "$SLC" "Bosch member does NOT see Thales-only
 
 echo "== 5j. edit share: ledger, precheck, flatten, add/remove-recipient, remove-entry (Amt-02)"
 # preserve-structure add records the source ledger
-ESID=$(curl -sk -b "$JB" --data-urlencode "name=Edit test" --data-urlencode "recipient_groups=grp-3pp-thales" \
+ESID=$(curl -sk -b "$JB" --data-urlencode "name=Edit test" --data-urlencode "recipient_orgs=$OID_THALES" \
   --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
 curl -sk -b "$JB" -o /dev/null --data-urlencode "paths=/mnt/remote_tmp/public" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$ESID/add"
 has 'public/readme.txt'                 "$($NSPSQL "SELECT rel_path FROM txhub_share_files WHERE share_id=$ESID")" "add records the ledger with preserved folder structure"
@@ -605,7 +630,7 @@ ADDU=$(curl -sk -b "$JB" --data-urlencode "paths=/mnt/remote_tmp/bouchmel_dir/no
 has '"added":0' "$ADDU" "adding a file the recipients can't read -> nothing linked (Amt-02)"
 has 'acl'       "$ADDU" "the skip reason (acl) is returned"
 # flatten drops a folder's files at the share root
-FSID=$(curl -sk -b "$JB" --data-urlencode "name=Flatten test" --data-urlencode "recipient_groups=grp-3pp-thales" \
+FSID=$(curl -sk -b "$JB" --data-urlencode "name=Flatten test" --data-urlencode "recipient_orgs=$OID_THALES" \
   --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
 curl -sk -b "$JB" -o /dev/null --data-urlencode "paths=/mnt/remote_tmp/public" --data-urlencode "flatten=true" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$FSID/add"
 has 'readme.txt'        "$($NSPSQL "SELECT rel_path FROM txhub_share_files WHERE share_id=$FSID")" "flatten drops files at the share root"
@@ -613,18 +638,18 @@ no  'public/readme.txt' "$($NSPSQL "SELECT rel_path FROM txhub_share_files WHERE
 # add/remove recipient with an ACL re-check: a group-readable source
 docker compose exec -T storage-broker sh -c "echo grp-readable > /mnt/remote_tmp/grptest.txt; chown 0:50000 /mnt/remote_tmp/grptest.txt; chmod 640 /mnt/remote_tmp/grptest.txt"
 SRCB=$(docker compose exec -T storage-broker stat -c '%a %u %g' /mnt/remote_tmp/grptest.txt | tr -d '\r')
-RSID=$(curl -sk -b "$JB" --data-urlencode "name=Recheck test" --data-urlencode "recipient_groups=hpe-access" \
+RSID=$(curl -sk -b "$JB" --data-urlencode "name=Recheck test" --data-urlencode "recipient_orgs=$OID_HPE" \
   --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
 curl -sk -b "$JB" -o /dev/null --data-urlencode "paths=/mnt/remote_tmp/grptest.txt" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RSID/add"
 has 'grptest.txt' "$($NSPSQL "SELECT rel_path FROM txhub_share_files WHERE share_id=$RSID")" "group-readable file links for its group recipient (hpe-access)"
 # ADD grp-3pp-thales (can't read grptest.txt) -> the item is re-checked and DROPPED
-REC=$(curl -sk -b "$JB" --data-urlencode "recipient_groups=hpe-access,grp-3pp-thales" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RSID/recipients")
+REC=$(curl -sk -b "$JB" --data-urlencode "recipient_orgs=$(g2o hpe-access,grp-3pp-thales)" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RSID/recipients")
 has 'grptest.txt' "$REC" "adding a recipient who can't read an item DROPS it (reported)"
 no  'grptest.txt' "$($NSPSQL "SELECT rel_path FROM txhub_share_files WHERE share_id=$RSID")" "the dropped hardlink's ledger row is removed"
 SRCA=$(docker compose exec -T storage-broker stat -c '%a %u %g' /mnt/remote_tmp/grptest.txt | tr -d '\r')
 [ "$SRCB" = "$SRCA" ] && ok "SOURCE file mode/owner UNCHANGED by the recipient edit (Amt-02: dir-only ACL)" || bad "SOURCE file changed: [$SRCB] -> [$SRCA]"
 # REMOVE a recipient -> its share-dir ACL entry is revoked
-curl -sk -b "$JB" -o /dev/null --data-urlencode "recipient_groups=hpe-access" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RSID/recipients"
+curl -sk -b "$JB" -o /dev/null --data-urlencode "recipient_orgs=$OID_HPE" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RSID/recipients"
 RDIR=$($NSPSQL "SELECT share_dir FROM txhub_shares WHERE id=$RSID")
 no  'group:grp-3pp-thales' "$(docker compose exec -T storage-broker getfacl "$RDIR" 2>/dev/null)" "removing a recipient revokes its share-dir ACL"
 has 'group:hpe-access'     "$(docker compose exec -T storage-broker getfacl "$RDIR" 2>/dev/null)" "the remaining recipient keeps its ACL"
@@ -640,7 +665,7 @@ docker compose exec -T storage-broker rm -f /mnt/remote_tmp/grptest.txt
 
 echo "== 5k. audited override: force-share past the source ACL check (VCC-only, GRANTS access)"
 docker compose exec -T storage-broker sh -c "mkdir -p /mnt/remote_tmp/secretdir; echo 'granted secret' > /mnt/remote_tmp/secretdir/leak.txt; chown 0:0 /mnt/remote_tmp/secretdir /mnt/remote_tmp/secretdir/leak.txt; chmod 700 /mnt/remote_tmp/secretdir; chmod 644 /mnt/remote_tmp/secretdir/leak.txt"
-OSID=$(curl -sk -b "$JB" --data-urlencode "name=Override test" --data-urlencode "recipient_groups=grp-3pp-thales" --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
+OSID=$(curl -sk -b "$JB" --data-urlencode "name=Override test" --data-urlencode "recipient_orgs=$OID_THALES" --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
 # normal add skips the folder-protected file (Amt-02)
 has '"added":0' "$(curl -sk -b "$JB" --data-urlencode "paths=/mnt/remote_tmp/secretdir/leak.txt" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$OSID/add")" "normal add skips the folder-protected file (Amt-02)"
 # override is VCC-only: a ZA user is refused
@@ -657,6 +682,84 @@ has 'granted secret' "$(curl -sk -b "$J3" "$EXTERNAL/action/share/$OTOK/download
 has 'share.add' "$(curl -sk -b "$JB" "$INTERNAL/api/activity?limit=60")" "the override is recorded in the audit log"
 curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$OSID/delete"
 docker compose exec -T storage-broker rm -rf /mnt/remote_tmp/secretdir
+
+echo "== 5l. organisations (VCC-managed group bundles; shares target orgs; dynamic re-ACL sweep)"
+# The Organisations menu is VCC-only (capability on /api/files); ZA can read orgs but not manage them.
+has '"can_manage_orgs":true'  "$(curl -sk -b "$JB" "$INTERNAL/api/files")" "VCC gets the can_manage_orgs capability"
+has '"can_manage_orgs":false' "$(curl -sk -b "$JZ" "$INTERNAL/api/files")" "ZA does NOT get can_manage_orgs (read-only on orgs)"
+ORGL=$(curl -sk -b "$JB" "$INTERNAL/api/orgs")
+has '"name":"Thales"'              "$ORGL" "seeded per-partner organisation (Thales)"
+has '"name":"Automotive Partners"' "$ORGL" "seeded umbrella org (Automotive Partners bundles the 5 automotive groups)"
+check "$(curl -sk -b "$JZ" -o /dev/null -w '%{http_code}' --data-urlencode "name=ZA org" --data-urlencode "csrf_token=$CSRFZ" "$INTERNAL/action/org/new")" 403 "org create is VCC-only (a ZA user gets 403)"
+NOID=$(curl -sk -b "$JB" --data-urlencode "name=Smoke Org" --data-urlencode "groups=grp-3pp-thales" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/org/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
+[ -n "$NOID" ] && ok "VCC creates an organisation" || bad "org create failed"
+# A share targeting the org materializes the org's groups onto the share-dir ACL.
+SOID=$(curl -sk -b "$JB" --data-urlencode "name=Org sweep share" --data-urlencode "recipient_orgs=$NOID" --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
+ODIR=$($NSPSQL "SELECT share_dir FROM txhub_shares WHERE id=$SOID")
+has 'group:grp-3pp-thales' "$(docker compose exec -T storage-broker getfacl "$ODIR" 2>/dev/null)" "a share targeting the org gets the org's group on its dir ACL"
+check "$(curl -sk -b "$JB" -o /dev/null -w '%{http_code}' --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/org/$NOID/delete")" 409 "org delete is refused while a share still targets it (409)"
+# Dynamic sweep — ADD a group to the org: every targeting share's dir ACL re-materializes.
+curl -sk -b "$JB" -o /dev/null --data-urlencode "groups=grp-3pp-thales,grp-3pp-saab" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/org/$NOID/groups"
+has 'group:grp-3pp-saab'   "$(docker compose exec -T storage-broker getfacl "$ODIR" 2>/dev/null)" "editing the org's groups SWEEPS the targeting share's dir ACL (adds grp-3pp-saab)"
+has 'group:grp-3pp-thales' "$(docker compose exec -T storage-broker getfacl "$ODIR" 2>/dev/null)" "the original org group survives the sweep"
+# Dynamic sweep — REMOVE a group: its ACL entry is revoked on the targeting share.
+curl -sk -b "$JB" -o /dev/null --data-urlencode "groups=grp-3pp-saab" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/org/$NOID/groups"
+no  'group:grp-3pp-thales' "$(docker compose exec -T storage-broker getfacl "$ODIR" 2>/dev/null)" "removing a group from the org REVOKES it on the targeting share (dir ACL)"
+# Amt-02 in the sweep: a file only hpe-access can read; adding a group that CAN'T read it drops the item.
+docker compose exec -T storage-broker sh -c "echo orgsecret > /mnt/remote_tmp/orgtest.txt; chown 0:50000 /mnt/remote_tmp/orgtest.txt; chmod 640 /mnt/remote_tmp/orgtest.txt"
+curl -sk -b "$JB" -o /dev/null --data-urlencode "groups=hpe-access"                 --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/org/$NOID/groups"
+curl -sk -b "$JB" -o /dev/null --data-urlencode "paths=/mnt/remote_tmp/orgtest.txt" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$SOID/add"
+has 'orgtest.txt' "$($NSPSQL "SELECT rel_path FROM txhub_share_files WHERE share_id=$SOID")" "hpe-access-readable file links while the org = hpe-access"
+OSRCB=$(docker compose exec -T storage-broker stat -c '%a %u %g' /mnt/remote_tmp/orgtest.txt | tr -d '\r')
+curl -sk -b "$JB" -o /dev/null --data-urlencode "groups=hpe-access,grp-3pp-thales" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/org/$NOID/groups"
+no  'orgtest.txt' "$($NSPSQL "SELECT rel_path FROM txhub_share_files WHERE share_id=$SOID")" "the sweep re-runs Amt-02: adding a group that can't read an item DROPS it from the share"
+OSRCA=$(docker compose exec -T storage-broker stat -c '%a %u %g' /mnt/remote_tmp/orgtest.txt | tr -d '\r')
+[ "$OSRCB" = "$OSRCA" ] && ok "SOURCE file mode/owner UNCHANGED by the org sweep (Amt-02: dir-only ACL)" || bad "SOURCE changed by sweep: [$OSRCB] -> [$OSRCA]"
+# Cleanup — delete the share, then the org (now unreferenced) succeeds.
+curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$SOID/delete"
+check "$(curl -sk -b "$JB" -o /dev/null -w '%{http_code}' --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/org/$NOID/delete")" 200 "org delete succeeds once no share targets it (200)"
+docker compose exec -T storage-broker rm -f /mnt/remote_tmp/orgtest.txt
+
+echo "== 5m. SFTP / SCP / rsync download (SSH gateway; setuid-as-recipient, download-only)"
+# A share exposed over SSH. The sftp-gateway sshd authenticates the recipient's directory password
+# and runs the session AS them, so the kernel ACL enforces reads exactly like the setuid broker.
+SF_ID=$(curl -sk -b "$JB" --data-urlencode "name=SFTP smoke" --data-urlencode "recipient_orgs=$OID_THALES" \
+  --data-urlencode "sftp_auth_mode=sssd" --data-urlencode "https_auth_mode=sssd" --data-urlencode "volume=/fz21" \
+  --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new" | grep -oE '"id":[0-9]+' | grep -oE '[0-9]+')
+curl -sk -b "$JB" -o /dev/null --data-urlencode "paths=/mnt/remote_tmp/public/readme.txt" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$SF_ID/add"
+curl -sk -b "$JB" -o /dev/null --data-urlencode "ttl_h=168" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$SF_ID/send"
+SF_SLUG=$($NSPSQL "SELECT slug FROM txhub_shares WHERE id=$SF_ID")
+SFSRC0=$(docker compose exec -T storage-broker stat -c '%a %u %g' /mnt/remote_tmp/public/readme.txt | tr -d '\r')
+has '"sftp_auth_mode":"sssd"' "$(curl -sk -b "$JB" "$INTERNAL/api/shares")" "share records sftp_auth_mode=sssd"
+# /internal/sftp-map (broker-secret gated) expands the org's groups to member usernames.
+SFMAP=$(docker compose exec -T sftp-gateway sh -c "python3 - <<PY
+import urllib.request,ssl,json
+ctx=ssl.create_default_context(cafile='/etc/sssd/fex-ca.crt')
+req=urllib.request.Request('https://apihub-nginx:8443/internal/sftp-map',headers={'X-Broker-Secret':'\$FEX_STORAGE_BROKER_SECRET'})
+print(urllib.request.urlopen(req,timeout=10,context=ctx).read().decode())
+PY")
+has '"3puser"' "$SFMAP" "sftp-map lists a group member (3puser via grp-3pp-thales) as a recipient"
+# Wait for the reconciler to materialize 3puser's per-user landing (bind-mount of the share).
+for _i in $(seq 1 20); do docker compose exec -T sftp-gateway test -d "/srv/sftp/3puser/$SF_SLUG" 2>/dev/null && break; sleep 2; done
+docker compose exec -T sftp-gateway test -d "/srv/sftp/3puser/$SF_SLUG" \
+  && ok "reconciler built 3puser's My Shares landing (folder=$SF_SLUG)" || bad "reconciler did not build the landing"
+# Drive the three clients from a throwaway container on the compose network (expect handles the pw prompt).
+SFNET=$(docker network ls --format '{{.Name}}' | grep fexnet | head -1)
+SFCK=$(docker run --rm --network "$SFNET" -e H=sftp-gateway -e U=3puser -e PW=fexdemo -e NU=saabuser -e NPW=fexdemo \
+  -e SLUG="$SF_SLUG" -e WANT="public sample on Lustre" \
+  -v "$PWD/smoke/sftp-client-check.sh:/c.sh:ro" alpine:3.20 sh /c.sh 2>&1)
+has 'RESULT sftp_list PASS'      "$SFCK" "SFTP: the landing lists the recipient's share"
+has 'RESULT sftp_get PASS'       "$SFCK" "SFTP: download returns the source bytes (setuid as the recipient)"
+has 'RESULT scp_get PASS'        "$SFCK" "SCP: download returns the source bytes"
+has 'RESULT rsync_get PASS'      "$SFCK" "rsync: download returns the source bytes"
+has 'RESULT upload_refused PASS' "$SFCK" "SFTP upload is refused (download-only; read-only mounts)"
+has 'Only SFTP, SCP and rsync'   "$SFCK" "an interactive shell / arbitrary command is refused"
+SFNR=$(echo "$SFCK" | awk '/---shell-check-above---/{f=1;next} /---nonrecip-check-above---/{f=0} f')
+no  "$SF_SLUG" "$SFNR" "a non-recipient (saabuser) does not see the share over SFTP"
+# Amt-02: reads are setuid and nothing is written; the SOURCE inode is untouched by the SFTP reads.
+SFSRC1=$(docker compose exec -T storage-broker stat -c '%a %u %g' /mnt/remote_tmp/public/readme.txt | tr -d '\r')
+[ "$SFSRC0" = "$SFSRC1" ] && ok "SOURCE inode mode/owner unchanged by SFTP reads (Amt-02: setuid, read-only)" || bad "SFTP touched the source: [$SFSRC0] -> [$SFSRC1]"
+curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$SF_ID/delete"
 
 echo "== 6. logout ends the Keycloak session (can switch users)"
 JL="$TMP/logout.jar"
@@ -733,8 +836,11 @@ no '"event_type":"link.create"' "$MYA3" "self-audit isolation: 3P does NOT see t
 check "$(curl -sk -b "$J3" -o /dev/null -w '%{http_code}' "$EXTERNAL/api/activity")" 403 "3P still denied the FULL audit trail (/api/activity remains VCC-only)"
 
 echo "== 12. share change-request lifecycle (3P requests share changes -> VCC reviews -> resolve)"
+if curl -sk -b "$JB" "$INTERNAL/api/files" | grep -q '"share_requests_enabled":false'; then
+  ok "share change-requests are DISABLED via FEX_SHARE_REQUESTS_ENABLED — lifecycle section skipped"
+else
 # A share the 3P (via grp-3pp-thales) is a recipient of.
-SR_NEW=$(curl -sk -b "$JB" --data-urlencode "name=SR lifecycle share" --data-urlencode "recipient_groups=grp-3pp-thales" --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new")
+SR_NEW=$(curl -sk -b "$JB" --data-urlencode "name=SR lifecycle share" --data-urlencode "recipient_orgs=$OID_THALES" --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new")
 SR_ID=$(echo "$SR_NEW" | grep -oE '"id":[0-9]+' | head -1 | grep -oE '[0-9]+')
 # 3P submits a BUNDLED change-request against it (add a picked file + add a recipient + extend).
 SRP='{"add_files":[{"path":"/mnt/remote_tmp/public/readme.txt","name":"readme.txt","type":"file"}],"recipients":{"add_users":["amayer"],"remove_users":[],"add_groups":[],"remove_groups":[]},"extend":{"ttl_h":720}}'
@@ -769,6 +875,7 @@ NSR=$(curl -sk -b "$J3" -F "target_kind=new" -F 'payload={"new_share":{"name":"F
 has '"status":"success"' "$NSR" "3P can request a brand-new share (target=new)"
 # cleanup the lifecycle share (its requests cascade)
 curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$SR_ID/delete"
+fi
 
 echo
 echo "================================"

@@ -1,0 +1,26 @@
+#!/bin/sh
+# Restricted login shell for the SFTP gateway (set via SSSD override_shell). sshd only invokes this
+# for the EXEC path — i.e. `rsync`/`scp` over SSH — as `fex-sftp-shell -c "<command>"`. SFTP itself
+# goes through the in-process subsystem and never reaches here. Download-only: an rsync SENDER or an
+# scp SOURCE copy is allowed; an interactive shell or anything else is refused. The chroot + read-only
+# mounts are the hard guarantee; this gives clean errors and blocks non-transfer commands.
+cd / 2>/dev/null || true
+
+if [ "${1:-}" != "-c" ] || [ -z "${2:-}" ]; then
+    echo "This account is for SFTP/SCP/rsync file transfer only — no interactive shell." >&2
+    exit 1
+fi
+
+cmd="$2"
+case "$cmd" in
+    "rsync --server --sender "*)
+        exec /bin/sh -c "$cmd" ;;                      # rsync PULL; chroot + read-only mounts confine it
+    "scp "*)
+        case " $cmd " in
+            *" -t "*) echo "scp upload is not permitted (download-only)." >&2; exit 1 ;;
+        esac
+        exec /bin/sh -c "$cmd" ;;                       # scp SOURCE (download)
+    *)
+        echo "Only SFTP, SCP and rsync downloads are permitted on this service." >&2
+        exit 1 ;;
+esac

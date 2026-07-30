@@ -1,8 +1,9 @@
-const { test, expect, seedShare } = require('../fixtures/auth');
+const { test, expect, seedShare, shareRequestsEnabled } = require('../fixtures/auth');
 
 // A curator denies a change request; the partner sees it denied.
 test('a curator can deny a change request', async ({ actor }) => {
   const curator = await actor('bouchmel');
+  test.skip(!(await shareRequestsEnabled(curator.context)), 'share change-requests disabled (FEX_SHARE_REQUESTS_ENABLED=false)');
   const partner = await actor('3puser');
 
   const name = `E2E Deny ${Date.now()}`;

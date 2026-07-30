@@ -1,0 +1,49 @@
+# FEX SFTP gateway sshd — hardened, download-only, chrooted per user.
+Port 22
+AddressFamily any
+
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+
+# Auth: directory password via PAM/pam_sss only. No keys in phase 1 (see plan P3).
+UsePAM yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication no
+PermitRootLogin no
+PermitEmptyPasswords no
+AuthenticationMethods password
+MaxAuthTries 3
+LoginGraceTime 20
+MaxSessions 10
+ClientAliveInterval 300
+ClientAliveCountMax 2
+
+# Only partner directory groups may log in at all (coarse gate; the per-user landing
+# then exposes exactly the shares they receive). Keep in sync with the seeded grp-3pp-* set.
+AllowGroups grp-3pp-thales grp-3pp-saab grp-3pp-bosch grp-3pp-continental grp-3pp-zf grp-3pp-magna grp-3pp-denso
+
+# No shell, no forwarding, no tunnels — this is a file-transfer endpoint only.
+X11Forwarding no
+AllowTcpForwarding no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+PermitTunnel no
+GatewayPorts no
+PermitUserRC no
+PrintMotd no
+
+# Modern crypto only.
+KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+
+# SFTP is served in-process (read-only), starting at the chroot root where the recipient's shares
+# are. This does NOT use the login shell — so a ForceCommand is unnecessary here (and would break the
+# subsystem). rsync/scp go through the exec path, which sshd runs via the user's login shell; SSSD
+# overrides that shell to a restricted wrapper (fex-sftp-shell) that only permits rsync/scp downloads
+# and refuses an interactive shell. Result: SFTP + SCP + rsync downloads, nothing else.
+Subsystem sftp internal-sftp -R -d /
+
+Match Group grp-3pp-thales,grp-3pp-saab,grp-3pp-bosch,grp-3pp-continental,grp-3pp-zf,grp-3pp-magna,grp-3pp-denso
+    ChrootDirectory /srv/sftp/%u

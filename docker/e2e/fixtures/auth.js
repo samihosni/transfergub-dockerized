@@ -42,18 +42,46 @@ async function apiPost(context, portal, path, pairs) {
 
 const jid = async (res) => { const j = await res.json().catch(() => ({})); return j.id ?? j.share_id ?? null; };
 
+// Shares target ORGANISATIONS now. Specs still express intent as a directory group CN (e.g.
+// 'grp-3pp-thales'); resolve it to the seeded org that bundles that group. Cached per run.
+let _orgCache = null;
+async function _orgs(context) {
+  if (_orgCache) return _orgCache;
+  const res = await context.request.get(PORTAL.internal + '/api/orgs');
+  _orgCache = (await res.json().catch(() => ({ orgs: [] }))).orgs || [];
+  return _orgCache;
+}
+// Whether the share change-request/approval feature is on (FEX_SHARE_REQUESTS_ENABLED). Specs that
+// exercise it skip themselves when it's disabled.
+async function shareRequestsEnabled(context) {
+  const r = await context.request.get(PORTAL.internal + '/api/files');
+  return !!(await r.json().catch(() => ({}))).share_requests_enabled;
+}
+async function orgIdForGroup(context, group) {
+  const o = (await _orgs(context)).find(x => (x.groups || []).includes(group));
+  if (!o) throw new Error(`no organisation bundles group ${group} — seed one in 03-organizations.sql`);
+  return o.id;
+}
+// Build the recipient_orgs pair for a share create: explicit opts.orgs (ids) wins, else resolve the
+// group CN to its org.
+async function _recipPair(context, opts) {
+  if (opts.orgs && opts.orgs.length) return ['recipient_orgs', opts.orgs.join(',')];
+  if (opts.group) return ['recipient_orgs', String(await orgIdForGroup(context, opts.group))];
+  return null;
+}
+
 // Create → add files → publish a txhub share (as an internal curator context). Returns {id,name,token}.
 async function seedShare(curatorContext, opts) {
   const {
-    name, group, users = [], volume = '/fz21',
+    name, volume = '/fz21',
     webdav = 'sssd', webdavScope = null, https = 'off', accessMode = 'ro',
     files = ['/mnt/remote_tmp/public/readme.txt'], ttlH = 168,
   } = opts;
   const pairs = [['name', name], ['volume', volume], ['webdav_auth_mode', webdav], ['https_auth_mode', https]];
   if (webdavScope) pairs.push(['webdav_pw_scope', webdavScope]);
   if (accessMode === 'rw') pairs.push(['access_mode', 'rw']);
-  if (group) pairs.push(['recipient_groups', group]);
-  for (const u of users) pairs.push(['recipient_users', u]);
+  const recip = await _recipPair(curatorContext, opts);
+  if (recip) pairs.push(recip);
   const created = await apiPost(curatorContext, 'internal', '/action/share/new', pairs);
   if (!created.ok()) throw new Error('seedShare create failed: ' + created.status() + ' ' + (await created.text()).slice(0, 200));
   const id = await jid(created);
@@ -65,12 +93,12 @@ async function seedShare(curatorContext, opts) {
 
 // Create a share only (no files, no publish) — a draft to drive the editor/publish UI against.
 async function createShare(curatorContext, opts) {
-  const { name, group, users = [], volume = '/fz21', webdav = 'sssd', webdavScope = null, https = 'off', accessMode = 'ro' } = opts;
+  const { name, volume = '/fz21', webdav = 'sssd', webdavScope = null, https = 'off', accessMode = 'ro' } = opts;
   const pairs = [['name', name], ['volume', volume], ['webdav_auth_mode', webdav], ['https_auth_mode', https]];
   if (webdavScope) pairs.push(['webdav_pw_scope', webdavScope]);
   if (accessMode === 'rw') pairs.push(['access_mode', 'rw']);
-  if (group) pairs.push(['recipient_groups', group]);
-  for (const u of users) pairs.push(['recipient_users', u]);
+  const recip = await _recipPair(curatorContext, opts);
+  if (recip) pairs.push(recip);
   const res = await apiPost(curatorContext, 'internal', '/action/share/new', pairs);
   if (!res.ok()) throw new Error('createShare failed: ' + res.status() + ' ' + (await res.text()).slice(0, 200));
   return { id: await jid(res), name };
@@ -113,4 +141,4 @@ const test = base.test.extend({
   },
 });
 
-module.exports = { test, expect: base.expect, ssoLogin, loginConfirmed, seedShare, createShare, apiPost, csrfOf, USERS, PORTAL };
+module.exports = { test, expect: base.expect, ssoLogin, loginConfirmed, seedShare, createShare, apiPost, csrfOf, shareRequestsEnabled, USERS, PORTAL };

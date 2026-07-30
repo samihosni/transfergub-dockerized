@@ -26,6 +26,7 @@ from app import db
 from app.auth.session import require_session, require_role, verify_csrf
 from app.config import (
     NFS_MOUNTS, NFS_HOME_MOUNT, NFS_ENABLED, STORAGE_BROKER_URL, BROKER_SECRET,
+    SHARE_REQUESTS_ENABLED, APP_PASSWORDS_ENABLED,
 )
 import app.catalog as catalog
 from app.lister import (
@@ -171,6 +172,9 @@ async def list_files(request: Request, user: dict = Depends(require_session)):
         "can_approve_requests": "VCC_USER" in roles,
         "can_upload":           "VCC_USER" in roles or "ZA_USER" in roles,
         "can_view_audit":       "VCC_USER" in roles,
+        "can_manage_orgs":      "VCC_USER" in roles,
+        "share_requests_enabled": SHARE_REQUESTS_ENABLED,
+        "app_passwords_enabled": APP_PASSWORDS_ENABLED,
     })
 
 

@@ -14,7 +14,9 @@ from app.utils import now_utc
 
 from app.config import BROKER_SECRET
 
-from app.lister import _to_lister_path
+from app.lister import _to_lister_path, lister_principals
+
+import hmac
 
 
 
@@ -340,3 +342,33 @@ async def verify_webdav_apppw(request: Request):
         if not ok:
             raise HTTPException(status_code=401, detail="Invalid app-password")
         return Response(content="OK", status_code=200)
+
+
+@router.get("/internal/sftp-map")
+async def sftp_map(request: Request):
+    """Recipiency map the sftp-gateway's reconciler uses to build each recipient's per-user 'My Shares'
+    landing. For every ACTIVE, PUBLISHED, sftp-enabled share, expand recipient_groups -> member
+    usernames (the same NSS resolution the setuid serve uses) and emit {username: [{name, slug,
+    share_dir}]}. Broker-secret gated (the reconciler is a node-local service, not internet-facing);
+    the endpoint is also only reachable on the internal network via apihub-nginx."""
+    if not hmac.compare_digest(request.headers.get("X-Broker-Secret", ""), BROKER_SECRET or ""):
+        raise HTTPException(status_code=403, detail="forbidden")
+    rows = await db.pg_pool.fetch(
+        """SELECT n.id, n.slug, n.name, n.share_dir, n.recipient_users, n.recipient_groups
+             FROM txhub_shares n
+            WHERE n.status='active' AND n.sftp_auth_mode='sssd'
+              AND EXISTS (SELECT 1 FROM links l
+                            WHERE l.share_id=n.id AND l.status='active' AND l.expires_at > now())""")
+    # Resolve group -> member usernames once (directory NSS via the lister, same source as recipiency).
+    data, _err = await lister_principals()
+    gmembers = {g["name"]: {(m or "").lower() for m in (g.get("members") or [])}
+                for g in ((data or {}).get("groups") or [])}
+    out: dict = {}
+    for r in rows:
+        recips = {u.lower() for u in (r["recipient_users"] or [])}
+        for grp in (r["recipient_groups"] or []):
+            recips |= gmembers.get(grp, set())
+        entry = {"name": r["name"], "slug": r["slug"], "share_dir": r["share_dir"]}
+        for u in recips:
+            out.setdefault(u, []).append(entry)
+    return {"users": out}

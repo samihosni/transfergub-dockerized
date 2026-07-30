@@ -9,8 +9,16 @@ from fastapi.responses import JSONResponse
 
 from app import db, audit
 from app.auth.session import require_role, verify_csrf
+from app.config import SHARE_REQUESTS_ENABLED
 
 router = APIRouter()
+
+
+def require_share_requests():
+    """Feature gate: the partner change-request + VCC approval flow can be disabled via
+    FEX_SHARE_REQUESTS_ENABLED without removing it. Refuses every endpoint when off."""
+    if not SHARE_REQUESTS_ENABLED:
+        raise HTTPException(status_code=403, detail="Share change-requests are disabled")
 
 # Recognised change keys in a request payload (at least one must carry content).
 _CHANGE_KEYS = ("new_share", "add_files", "remove_files", "recipients", "extend", "enable_uploads")
@@ -66,6 +74,7 @@ async def submit_share_request(
     share_id: str = Form(""),              # required when target_kind='existing'
     csrf_token: str = Form(...),
     user: dict = Depends(require_role(["3P_USER"])),
+    _srq: None = Depends(require_share_requests),
 ):
     """A 3P submits a bundled change-request (new share, or changes to a share they hold)."""
     if not verify_csrf(request, csrf_token):
@@ -122,7 +131,8 @@ async def submit_share_request(
 
 
 @router.get("/api/my-share-requests")
-async def my_share_requests(request: Request, user: dict = Depends(require_role(["3P_USER"]))):
+async def my_share_requests(request: Request, user: dict = Depends(require_role(["3P_USER"])),
+                            _srq: None = Depends(require_share_requests)):
     """The requester's own share-requests (pending/approved/denied), newest first."""
     uname = _uname(user)
     rows = await db.pg_pool.fetch(
@@ -135,7 +145,8 @@ async def my_share_requests(request: Request, user: dict = Depends(require_role(
 
 @router.get("/api/share-requests")
 async def list_share_requests(request: Request,
-                              user: dict = Depends(require_role(["VCC_USER", "ZA_USER"]))):
+                              user: dict = Depends(require_role(["VCC_USER", "ZA_USER"])),
+                              _srq: None = Depends(require_share_requests)):
     """The internal review queue: pending first, then recently resolved."""
     rows = await db.pg_pool.fetch(
         """SELECT id, requester, requester_groups, target_kind, target_share_id, target_share_name,
@@ -152,6 +163,7 @@ async def resolve_share_request(
     comment: str = Form(""),
     csrf_token: str = Form(...),
     user: dict = Depends(require_role(["VCC_USER", "ZA_USER"])),
+    _srq: None = Depends(require_share_requests),
 ):
     """Record the outcome after the VCC has reviewed (and, if approving, applied) the request via the
     normal share tools. This does NOT itself mutate the share — application is deliberate and manual."""

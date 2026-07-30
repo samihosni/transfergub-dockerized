@@ -1,0 +1,35 @@
+[sssd]
+config_file_version = 2
+services = nss, pam
+domains = fex
+
+[nss]
+# sshd resolves the recipient to their POSIX uid/gid here (to run the session as them),
+# and to their supplementary groups for the AllowGroups gate + kernel ACL checks.
+filter_users = root
+filter_groups = root
+
+[pam]
+# offline_credentials_expiration left at default; dev does not cache creds.
+
+[domain/fex]
+id_provider = ldap
+auth_provider = ldap
+ldap_uri = ${FEX_LDAP_URI}
+ldap_search_base = ${FEX_LDAP_BASE_DN}
+ldap_user_search_base = ou=users,${FEX_LDAP_BASE_DN}
+ldap_group_search_base = ou=groups,${FEX_LDAP_BASE_DN}
+ldap_default_bind_dn = cn=readonly,${FEX_LDAP_BASE_DN}
+ldap_default_authtok = ${FEX_LDAP_READONLY_PW}
+ldap_schema = rfc2307
+# Every recipient logs in with a restricted shell (rsync/scp download only; SFTP bypasses the shell)
+# and a HOME of / so sshd's post-chroot chdir lands at the chroot root where their shares are.
+override_shell = /usr/local/bin/fex-sftp-shell
+override_homedir = /
+# SSSD refuses cleartext password binds; StartTLS to the directory is mandatory
+# (dev: OpenLDAP with the demo CA; prod: AD/LDAPS). Validate the server cert.
+ldap_id_use_start_tls = true
+ldap_tls_cacert = ${FEX_LDAP_CA}
+ldap_tls_reqcert = ${FEX_LDAP_TLS_REQCERT}
+enumerate = false
+cache_credentials = false

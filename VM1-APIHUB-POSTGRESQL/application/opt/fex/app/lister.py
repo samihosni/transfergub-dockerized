@@ -316,6 +316,25 @@ async def txhub_promote(quarantine_path: str, share_dir: str, dest_rel: str,
         return None, f"http {r.status_code}"
 
 
+async def txhub_ensure_incoming(share_dir: str, users: list, groups: list, owner: str = None):
+    """Create+ACL a R/W share's incoming/ drop folder (the only writable location). Idempotent.
+    Returns (ok, error)."""
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as c:
+            r = await c.post(STORAGE_BROKER_URL + "/txhub/ensure-incoming",
+                             json={"share_dir": share_dir, "users": users, "groups": groups, "owner": owner},
+                             headers=_secret_headers())
+    except Exception as e:
+        log.warning("lister_unreachable", error=str(e))
+        return False, "lister unreachable"
+    if r.status_code == 200:
+        return True, None
+    try:
+        return False, r.json().get("error", f"http {r.status_code}")
+    except Exception:
+        return False, f"http {r.status_code}"
+
+
 async def txhub_quarantine_remove(path: str):
     """Discard a rejected/consumed quarantine file. (ok, error)."""
     try:

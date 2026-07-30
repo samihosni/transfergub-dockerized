@@ -75,6 +75,8 @@
 .auth-card input:focus-visible+.auth-card-r{outline:2px solid var(--accent);outline-offset:2px}
 /* Authentication tab — two-column WebDAV | HTTPS boxes (prototype layout) */
 .auth-2col{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+/* Connection channels (WebDAV / HTTPS / SFTP) — responsive: 3 across when wide, wraps when narrow. */
+.auth-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
 .auth-box{border:1px solid var(--border);border-radius:12px;background:#191d29;padding:15px}
 .auth-box-hd{display:flex;align-items:center;gap:8px;margin-bottom:11px;font-size:13px;font-weight:650;color:var(--text)}
 .auth-box .auth-cards{margin-top:0}
@@ -140,3 +142,47 @@
 .sh-chips{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
 .sh-chipin{font-size:12.5px;background:var(--surface2);border:1px dashed var(--border);border-radius:20px;padding:6px 11px;color:var(--text);min-width:110px}
 .sh-picked{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+
+/* ============================================================================
+   Light / dark theme — the runtime sets data-theme on <html> (from the header
+   toggle → localStorage 'txhub-theme', defaulting to the OS prefers-color-scheme).
+   Both portals define the DARK tokens in their own style.css :root; this block
+   ships ONE canonical LIGHT override (higher specificity than :root, so it wins
+   regardless of file load order) plus fixes for the few hardcoded-dark shared
+   chrome rules above. Lives in shared.css so the two portals can't drift.
+   ============================================================================ */
+:root[data-theme="light"]{
+  --bg:#f6f7fa;
+  --surface:#ffffff;
+  --surface2:#eef0f5;
+  --border:#dbdfe8;
+  --accent:#2563eb;
+  --accent2:#6d28d9;
+  --success:#15803d;
+  --warning:#b45309;
+  --danger:#dc2626;
+  --brand-oden:#ef4a2b;
+  --text:#141720;
+  --muted:#5b6372;
+}
+/* shared sh-* chrome that hardcodes dark values → light equivalents */
+:root[data-theme="light"] .modal-content.sh,
+:root[data-theme="light"] .card.sh{background:#ffffff;box-shadow:0 24px 70px rgba(20,23,32,.18)}
+:root[data-theme="light"] .sh-row:hover{background:rgba(20,23,32,.045)}
+:root[data-theme="light"] .auth-card:hover{border-color:#9aa3b4}
+:root[data-theme="light"] .auth-card-r{border-color:#b6bdca}
+:root[data-theme="light"] .auth-warn{color:#3f4655}
+:root[data-theme="light"] .sh .dir-drop{box-shadow:0 16px 40px rgba(20,23,32,.14)}
+:root[data-theme="light"] .sh-seg button.on,
+:root[data-theme="light"] .sh-pill.add,
+:root[data-theme="light"] .sh-pill.rm{color:#fff}
+:root[data-theme="light"] .sh-pill.add{background:var(--success)}
+:root[data-theme="light"] .sh-pill.rm{background:var(--danger)}
+
+/* header light/dark toggle button (both portals) */
+.theme-toggle{width:30px;height:30px;border-radius:7px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:none;padding:0;transition:border-color .15s,color .15s}
+.theme-toggle:hover{border-color:var(--accent);color:var(--accent)}
+.theme-toggle .ico-moon{display:none}
+.theme-toggle .ico-sun{display:block}
+:root[data-theme="light"] .theme-toggle .ico-sun{display:none}
+:root[data-theme="light"] .theme-toggle .ico-moon{display:block}

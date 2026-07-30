@@ -1,6 +1,6 @@
 const { test, expect } = require('../fixtures/auth');
 
-// A curator creates a share entirely through the New-share modal (name, volume, recipient group),
+// A curator creates a share entirely through the New-share modal (name, volume, recipient organisation),
 // it lands in the Shares list, and the two-pane editor opens on it.
 test('a curator creates a share via the UI and opens its editor', async ({ actor }) => {
   const curator = await actor('bouchmel');
@@ -13,9 +13,9 @@ test('a curator creates a share via the UI and opens its editor', async ({ actor
   await curator.page.selectOption('#nsn-vol', { label: 'fz21' }).catch(async () => {
     await curator.page.selectOption('#nsn-vol', { index: 1 });
   });
-  // Recipients tab is default — pick the Thales partner group from the shuttle
-  await curator.page.click('#nsn-recip [data-side="avail"][data-k="group"] .sh-shut-row[data-n="grp-3pp-thales"]');
-  await expect(curator.page.locator('#nsn-recip [data-side="sel"][data-k="group"]')).toContainText('grp-3pp-thales');
+  // Recipients tab is default — pick the Thales organisation from the list
+  await curator.page.locator('#nsn-recip [data-side="orglist"] .sh-shut-row', { hasText: 'Thales' }).click();
+  await expect(curator.page.locator('#nsn-recip-count')).toHaveText('1');
   await curator.page.click('#nsn-submit');
   await expect(curator.page.locator('#toast')).toContainText(/created/i);
 

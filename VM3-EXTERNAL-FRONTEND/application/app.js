@@ -24,6 +24,22 @@ function showSection(sec) {
     if (sec === 'files') loadMyRequests();
 }
 
+// Feature flag (from /api/files capabilities): the partner change-request / approval flow can be
+// turned off server-side (FEX_SHARE_REQUESTS_ENABLED). Hide its UI + land on My Shares when off.
+let FEX_SHARE_REQUESTS = true;
+async function _bootExternal() {
+    try {
+        const caps = await (await fetch('/api/files')).json();
+        FEX_SHARE_REQUESTS = caps.share_requests_enabled !== false;
+    } catch { /* keep default on */ }
+    if (!FEX_SHARE_REQUESTS) {
+        ['nav-files', 'btn-new-request'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
+        showSection('shared');   // Requests hidden -> land on My Shares
+    } else {
+        showSection('files');    // default landing: Requests
+    }
+}
+
 // Links shared with the caller directly or via one of their IdP groups. Each is
 // downloaded setuid AS THE CALLER (kernel enforces their own ACL).
 function _xsAuth(mode, scope) {
@@ -45,7 +61,7 @@ async function loadSharedLinks() {
     try { const res = await fetch('/api/shared-links'); if (_sessionLost(res)) { window.location.href = '/login.html'; return; } data = await res.json(); }
     catch { el.className = ''; el.innerHTML = _emptyState({ icon: 'info', tint: 'muted', title: 'Couldn’t reach the storage service', body: 'Listings are temporarily unavailable. Your files are safe — this affects browsing only. Retry in a moment.', button: 'Retry', btnId: 'xs-retry' }); const r = el.querySelector('#xs-retry'); if (r) r.onclick = loadSharedLinks; return; }
     const links = (data.links || []).filter(l => l.is_share);
-    if (!links.length) { el.className = ''; el.innerHTML = _emptyState({ icon: 'folder', tint: 'muted', title: 'No shares yet', body: 'When someone shares files with you or your group, they’ll appear here. Nothing is shared with you right now.', button: 'Request a share', btnId: 'xs-req', btnPrimary: false }); const rq = el.querySelector('#xs-req'); if (rq) rq.onclick = () => openRequestModal(); return; }
+    if (!links.length) { el.className = ''; el.innerHTML = _emptyState({ icon: 'folder', tint: 'muted', title: 'No shares yet', body: 'When someone shares files with you or your group, they’ll appear here. Nothing is shared with you right now.', button: FEX_SHARE_REQUESTS ? 'Request a share' : undefined, btnId: 'xs-req', btnPrimary: false }); const rq = el.querySelector('#xs-req'); if (rq) rq.onclick = () => openRequestModal(); return; }
     const FOLDER = 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z';
     const LOCK = '<svg width="12" height="12" fill="none" stroke="#8b90a4" viewBox="0 0 24 24" style="flex:none"><rect x="4" y="10" width="16" height="10" rx="2" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" stroke-width="2"/></svg>';
     const GLOBE = '<svg width="12" height="12" fill="none" stroke="#8b90a4" viewBox="0 0 24 24" style="flex:none"><circle cx="12" cy="12" r="9" stroke-width="2"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18" stroke-width="2"/></svg>';
@@ -53,7 +69,8 @@ async function loadSharedLinks() {
     el.innerHTML = links.map((l, i) => {
         const rw = l.access_mode === 'rw';
         const wd = l.webdav_auth_mode || 'sssd', ht = l.https_auth_mode || 'off';
-        const canConnect = wd !== 'off' || ht !== 'off';
+        const sf = l.sftp_auth_mode || 'off';
+        const canConnect = wd !== 'off' || ht !== 'off' || sf !== 'off';
         const day = l.expires_at ? Math.ceil((new Date(l.expires_at) - Date.now()) / 86400000) : null;
         const urgent = day != null && day <= 2;
         const slug = (l.location || '').replace(/\/+$/, '').split('/').pop();
@@ -66,7 +83,7 @@ async function loadSharedLinks() {
             <div class="xs-nameline"><span class="xs-name">${escHtml(l.file)}</span>${rw ? '<span class="xs-tag rw">YOU CAN UPLOAD</span>' : ''}${urgent ? `<span class="xs-tag exp">EXPIRES IN ${day}d</span>` : ''}</div>
             <div class="xs-loc">${loc}</div>
             <div class="xs-metaline"><span>Shared by <strong>${escHtml(l.shared_by || '—')}</strong></span><span>${via}</span><span style="color:${urgent ? '#f59e0b' : 'inherit'}">${expLong}</span></div>
-            <div class="xs-chips"><span class="xs-chip">${LOCK} Mount: ${escHtml(_xsAuth(wd, l.webdav_pw_scope))}</span><span class="xs-chip">${GLOBE} CLI: ${escHtml(_xsAuth(ht, l.https_pw_scope))}</span></div>
+            <div class="xs-chips"><span class="xs-chip">${LOCK} Mount: ${escHtml(_xsAuth(wd, l.webdav_pw_scope))}</span><span class="xs-chip">${GLOBE} CLI: ${escHtml(_xsAuth(ht, l.https_pw_scope))}</span>${sf !== 'off' ? `<span class="xs-chip">${GLOBE} SFTP/rsync</span>` : ''}</div>
           </div>
           <div class="xs-actions">
             <button class="xs-open" data-i="${i}">Open</button>
@@ -237,6 +254,24 @@ function openMountHelper(l) {
         </div>
       </div>`;
 
+    // SFTP / SCP / rsync card — shown when SSH pull is enabled for the share.
+    const sftpHost = location.hostname;
+    const sftpPort = (window.FEX_SFTP_PORT || '2222');   // gateway/VIP port (deployment-specific)
+    const slug     = l.slug || 'your-share';
+    const sftpCmd  = `sftp -P ${sftpPort} ${uname}@${sftpHost}`;
+    const rsyncCmd = `rsync -av -e 'ssh -p ${sftpPort}' ${uname}@${sftpHost}:${slug}/ ./${slug}/`;
+    const scpCmd   = `scp -P ${sftpPort} ${uname}@${sftpHost}:${slug}/FILE .`;
+    const sftpCard = (l.sftp_auth_mode === 'sssd') ? `
+      <div class="mh-card">
+        <div class="mh-card-hd">${GLOBE}<b>SFTP · SCP · rsync</b><span class="mh-cred">Sign in with your usual directory password.</span></div>
+        <div class="mh-card-bd">
+          <div style="font-size:11.5px;color:#8b90a4;line-height:1.55">You'll land in your <b style="color:#b9bed0;font-weight:600">My Shares</b> folder; this share is <code style="font-family:ui-monospace,Menlo,monospace;color:#e8eaf0">${escHtml(slug)}/</code>. Download-only.</div>
+          <div><div style="font-size:11.5px;color:#8b90a4;margin:2px 0 5px">Browse interactively (then <code style="font-family:ui-monospace,Menlo,monospace">ls</code>)</div><div style="display:flex;gap:9px"><code class="mh-code">${escHtml(sftpCmd)}</code>${copyBtn(sftpCmd)}</div></div>
+          <div><div style="font-size:11.5px;color:#8b90a4;margin:2px 0 5px">Pull the whole share with rsync</div><div style="display:flex;gap:9px"><code class="mh-code">${escHtml(rsyncCmd)}</code>${copyBtn(rsyncCmd)}</div></div>
+          <div><div style="font-size:11.5px;color:#8b90a4;margin:2px 0 5px">One file with scp</div><div style="display:flex;gap:9px"><code class="mh-code">${escHtml(scpCmd)}</code>${copyBtn(scpCmd)}</div></div>
+        </div>
+      </div>` : '';
+
     // Password card (per-user or shared) — filled asynchronously below.
     const pwCard = (perRecip || sharedPw) ? `<div class="mh-card" id="mh-pwcard" style="padding:15px"><div class="fx-muted" style="font-size:12px">Loading…</div></div>` : '';
     // Directory-only info callout.
@@ -251,7 +286,7 @@ function openMountHelper(l) {
         <div><h3>Connect to “${escHtml(l.file)}”</h3>
           <div class="sh-sub" style="font-family:inherit;font-size:12.5px;color:var(--muted);margin-top:5px;line-height:1.5;max-width:520px">Mounts and scripts can't use single sign-on, so they need their own credential. Your login is always your directory username, <strong style="color:#b9bed0;font-weight:600">${escHtml(uname)}</strong>.</div></div>
         <button class="sh-x" id="mh-close">&times;</button></div>
-      <div class="sh-body" style="gap:18px">${mountCard}${dlCard}${pwCard}${dirCard}</div>
+      <div class="sh-body" style="gap:18px">${mountCard}${dlCard}${sftpCard}${pwCard}${dirCard}</div>
     </div>`;
     document.body.appendChild(modal);
     const close = () => modal.remove();
@@ -290,7 +325,7 @@ function openShareBrowser(token, name, opts = {}) {
           <div style="display:flex;align-items:center;gap:11px;padding:11px 22px;flex-wrap:wrap">
             <span id="nb-crumb" style="flex:1;min-width:180px;display:flex;align-items:center;gap:3px;flex-wrap:wrap;font-size:13px"></span>
             ${rw ? `<button class="btn btn-sm btn-secondary" id="nb-myuploads">My uploads · 0</button>
-            <button class="nb-upbtn" id="nb-upload"><svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Upload</button>
+            <button class="nb-upbtn" id="nb-upload" title="Files upload into this share's incoming/ folder, then are virus-scanned and held for approval before they appear."><svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Upload to incoming/</button>
             <input type="file" id="nb-file" hidden/>` : ''}</div>
           <div id="nb-selbar" style="display:none;align-items:center;gap:11px;padding:9px 22px;border-top:1px solid var(--border);background:rgba(79,142,247,.1);flex-wrap:wrap">
             <span id="nb-sellabel" style="font-size:12.5px;font-weight:600;color:#4f8ef7"></span><div style="flex:1"></div>
@@ -425,8 +460,11 @@ function openShareBrowser(token, name, opts = {}) {
             if (!f) return;
             const old = upBtn.textContent;
             upBtn.disabled = true; upBtn.textContent = '⏳ Scanning…';
+            // Writes are confined to the share's incoming/ folder. If the recipient is browsing inside
+            // incoming/ keep that subpath; otherwise the file lands at the incoming/ root.
+            const upDest = /^incoming(\/|$)/.test(rel || '') ? rel : 'incoming';
             const fd = new FormData();
-            fd.append('file', f); fd.append('path', rel); fd.append('csrf_token', csrfToken);
+            fd.append('file', f); fd.append('path', upDest); fd.append('csrf_token', csrfToken);
             let d = {}, ok = false;
             try {
                 const res = await fetch(`/action/share/${shareId}/upload`, { method: 'POST', body: fd });
@@ -439,7 +477,7 @@ function openShareBrowser(token, name, opts = {}) {
             fileInput.value = ''; upBtn.disabled = false; upBtn.textContent = old;
             if (ok) {
                 if (d.status === 'infected') showToast('🦠 Blocked — the file failed the virus scan and was discarded', 'error');
-                else if (d.status === 'pending') showToast('✅ Uploaded — pending internal approval before it appears in the share');
+                else if (d.status === 'pending') showToast('✅ Uploaded to incoming/ — pending internal approval before it appears in the share');
                 else showToast('Uploaded — status: ' + (d.status || 'unknown'));
                 if (!panelOpen) { panelOpen = true; panel.style.display = ''; myBtn.classList.add('btn-primary'); }
                 loadMyUploads();
@@ -893,4 +931,4 @@ function showToast(msg, type = 'success') {
     setTimeout(() => { toast.classList.remove('show'); toast.style.opacity = '0'; }, 3000);
 }
 
-document.addEventListener('DOMContentLoaded', loadMyRequests);
+document.addEventListener('DOMContentLoaded', _bootExternal);
