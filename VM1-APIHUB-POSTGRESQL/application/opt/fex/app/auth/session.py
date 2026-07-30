@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import json
 import secrets
 
 from typing import Optional
@@ -7,6 +10,8 @@ from typing import Optional
 from fastapi import Request, Depends, HTTPException
 
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+
+from cryptography.fernet import Fernet, InvalidToken
 
 
 
@@ -22,10 +27,13 @@ from app.config import SESSION_SECRET, CSRF_SECRET, SESSION_TTL_H
 
 
 
-session_serializer = URLSafeTimedSerializer(SESSION_SECRET, salt="session")
+# The SESSION cookie is AEAD-ENCRYPTED (not merely signed) so its contents — the OIDC id_token plus the
+# user's identity claims (email/uid/gid/groups/roles) — are unreadable to anyone who obtains the cookie
+# (Finding 4b). Key derived from SESSION_SECRET; rotating it invalidates live sessions (users re-login).
+_session_fernet = Fernet(base64.urlsafe_b64encode(
+    hashlib.sha256(("fex-session:" + (SESSION_SECRET or "")).encode()).digest()))
 
-
-
+# CSRF stays a signed (not encrypted) token — it carries no secret, only an unguessable value to match.
 csrf_serializer    = URLSafeTimedSerializer(CSRF_SECRET,    salt="csrf")
 
 
@@ -56,7 +64,7 @@ def create_session_cookie(user_info: dict) -> str:
 
 
 
-    return session_serializer.dumps(user_info)
+    return _session_fernet.encrypt(json.dumps(user_info).encode()).decode()
 
 
 
@@ -80,13 +88,13 @@ def read_session(request: Request) -> Optional[dict]:
 
 
 
-        data = session_serializer.loads(token, max_age=SESSION_MAX_AGE)
+        data = json.loads(_session_fernet.decrypt(token.encode(), ttl=SESSION_MAX_AGE))
 
 
 
         return data
 
-    except (BadSignature, SignatureExpired):
+    except (InvalidToken, ValueError):
 
 
 

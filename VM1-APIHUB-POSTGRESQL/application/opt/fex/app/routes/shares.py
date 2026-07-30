@@ -15,7 +15,8 @@ from fastapi.responses import JSONResponse
 from app import db, audit, webdav_pw
 from app.logging_conf import log
 from app.utils import now_utc, file_path_hash
-from app.config import LUSTRE_LISTER_ROOT, BROKER_SECRET, APP_PASSWORDS_ENABLED, INCOMING_QUOTA_DEFAULT_BYTES
+from app.config import (LUSTRE_LISTER_ROOT, BROKER_SECRET, APP_PASSWORDS_ENABLED,
+                        INCOMING_QUOTA_DEFAULT_BYTES, MAX_UPLOAD_BYTES, MAX_PENDING_PER_USER)
 from app.auth.session import require_role, require_session, verify_csrf
 from app.lister import (
     _to_lister_path, _lister_under_mounts, _nfs_under_mounts, _lister_volume_root,
@@ -534,16 +535,27 @@ def _incoming_dest(rel: str) -> str:
     return TXHUB_INCOMING + "/" + "/".join(parts)
 
 
-async def _ingest_upload(share_id, share_dir, uname, dest_rel, channel, data, ip=None, quota_bytes=0):
-    """Shared ingest for ALL upload channels: enforce the incoming/ folder quota, quarantine the bytes,
-    AV/EDR-scan them, and register a txhub_uploads row (clean→pending review, infected/error→discarded).
-    Returns the status payload."""
-    await _incoming_room(share_id, share_dir, quota_bytes, len(data))   # 507 if the folder is full
+async def _ingest_upload(share_id, share_dir, uname, dest_rel, channel, stream, size, ip=None, quota_bytes=0):
+    """Shared ingest for ALL upload channels: enforce the per-upload size ceiling, the per-user pending
+    cap, and the incoming/ folder quota; STREAM the bytes into quarantine (never buffered whole in
+    memory — Finding 6); AV/EDR-scan them; and register a txhub_uploads row (clean→pending review,
+    infected/error→discarded). `size` is the declared Content-Length. Returns the status payload."""
+    if MAX_UPLOAD_BYTES and size and int(size) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"Upload exceeds the {MAX_UPLOAD_BYTES}-byte limit")
+    if MAX_PENDING_PER_USER:                       # cap on how many a recipient can park awaiting review
+        pending = await db.pg_pool.fetchval(
+            "SELECT count(*) FROM txhub_uploads WHERE uploaded_by=$1 AND status IN ('scanning','pending')",
+            uname) or 0
+        if pending >= MAX_PENDING_PER_USER:
+            raise HTTPException(status_code=429,
+                                detail="Too many uploads awaiting review — wait for a reviewer or reject some.")
+    await _incoming_room(share_id, share_dir, quota_bytes, int(size or 0))   # 507 if the folder is full
     filename = os.path.basename(dest_rel) or "upload.bin"
-    q, err = await txhub_quarantine(secrets.token_urlsafe(12), filename, data)
+    q, err = await txhub_quarantine(secrets.token_urlsafe(12), filename, stream, int(size or 0), MAX_UPLOAD_BYTES)
     if err or not q:
-        raise HTTPException(status_code=502, detail=f"Quarantine failed: {err or 'unknown'}")
-    qpath, size = q["path"], q.get("size", len(data))
+        code = 413 if "too large" in (err or "") else 502
+        raise HTTPException(status_code=code, detail=f"Quarantine failed: {err or 'unknown'}")
+    qpath, size = q["path"], q.get("size", size)
     up_id = await db.pg_pool.fetchval(
         """INSERT INTO txhub_uploads (share_id, uploaded_by, filename, dest_rel_path,
              quarantine_path, size_bytes, channel, status)
@@ -590,10 +602,19 @@ async def share_upload(nid: int, request: Request, file: UploadFile = File(...),
     filename = os.path.basename(file.filename or "upload.bin") or "upload.bin"
     folder   = _clean_rel(path)
     dest_rel = _incoming_dest(f"{folder}/{filename}" if folder else filename)
-    data = await file.read()
-    if not data:
+    # Measure the spooled upload without pulling it into memory (Starlette already spilled the multipart
+    # part to a temp file), then stream it to quarantine in chunks (Finding 6).
+    sf = file.file
+    sf.seek(0, os.SEEK_END); size = sf.tell(); sf.seek(0)
+    if size <= 0:
         raise HTTPException(status_code=400, detail="Empty file")
-    return await _ingest_upload(n["id"], n["share_dir"], uname, dest_rel, "portal", data,
+    async def _portal_stream():
+        while True:
+            chunk = await file.read(262144)
+            if not chunk:
+                break
+            yield chunk
+    return await _ingest_upload(n["id"], n["share_dir"], uname, dest_rel, "portal", _portal_stream(), size,
                                 ip=audit.client_ip(request), quota_bytes=_effective_quota(n["incoming_quota_bytes"]))
 
 
@@ -626,10 +647,11 @@ async def internal_upload(request: Request):
     if (dest_rel.split("/", 1)[0] if dest_rel else "") != TXHUB_INCOMING:
         raise HTTPException(status_code=403, detail="Uploads must go into the share's 'incoming/' folder")
     dest_rel = _incoming_dest(dest_rel)
-    data = await request.body()
-    if not data:
+    # Mount/CLI bodies carry a Content-Length; stream them straight through to quarantine (Finding 6).
+    size = int(request.headers.get("content-length") or 0)
+    if size <= 0:
         raise HTTPException(status_code=400, detail="empty body")
-    return await _ingest_upload(row["id"], row["share_dir"], uname, dest_rel, channel, data,
+    return await _ingest_upload(row["id"], row["share_dir"], uname, dest_rel, channel, request.stream(), size,
                                 ip=audit.client_ip(request),
                                 quota_bytes=_effective_quota(row["incoming_quota_bytes"]))
 

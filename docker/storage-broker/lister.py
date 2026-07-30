@@ -19,7 +19,9 @@ session user's name. The shared secret is defence-in-depth on top of network iso
 confined to the configured NFS mounts; the actual access decision is the kernel's, in the dropped
 child. Lists one directory level (no recursion) — the explorer browses level by level.
 """
+import contextlib
 import errno
+import fcntl
 import grp  # noqa: F401  (kept: NSS group db must be importable for getgrouplist to resolve)
 import hmac
 import html
@@ -468,6 +470,23 @@ def _txhub_quarantine_remove(path):
     return 200, {"removed": True}
 
 
+@contextlib.contextmanager
+def _share_promote_lock(base):
+    """Serialize promotes into one share across the broker's forked worker processes (Finding 13). Two
+    concurrent promotes must not both read incoming/ usage below the quota and then both rename in — an
+    exclusive flock spanning the quota re-measure + rename makes the check-then-move atomic per share."""
+    lockdir = os.path.join(QUARANTINE_ROOT, ".locks")
+    os.makedirs(lockdir, mode=0o700, exist_ok=True)
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(base)) or "share"
+    f = open(os.open(os.path.join(lockdir, key + ".lock"), os.O_WRONLY | os.O_CREAT, 0o600), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(f, fcntl.LOCK_UN)
+        f.close()
+
+
 def _txhub_promote(quarantine_path, share_dir, dest_rel, users, groups, owner=None, quota_bytes=None):
     """Move an APPROVED, scanned upload from quarantine into the share at the uploader-chosen
     dest_rel (add-only: refuse if the destination already exists). Any new parent dirs get the
@@ -496,31 +515,34 @@ def _txhub_promote(quarantine_path, share_dir, dest_rel, users, groups, owner=No
     if os.path.exists(target):
         return 409, {"error": "destination already exists (add-only)"}
 
-    # Application folder-quota guard: refuse if promoting this file would push incoming/ over its cap.
-    # The file is still in quarantine (not counted in incoming/ yet), so compare used + this file's size.
-    if quota_bytes and quota_bytes > 0:
-        _, usage = _txhub_incoming_usage(share_dir)
-        used = int(usage.get("bytes", 0)) if isinstance(usage, dict) else 0
-        try:
-            fsize = os.path.getsize(quarantine_path)
-        except OSError:
-            fsize = 0
-        if used + fsize > quota_bytes:
-            return 507, {"error": "incoming/ quota exceeded", "quota_bytes": int(quota_bytes),
-                         "used_bytes": used, "file_bytes": fsize}
+    # Hold a per-share lock across the quota re-measure + rename so two concurrent promotes can't both
+    # observe usage below the cap and both move in (Finding 13). The lock is released after the rename.
+    with _share_promote_lock(base):
+        # Application folder-quota guard: refuse if promoting this file would push incoming/ over its cap.
+        # The file is still in quarantine (not counted in incoming/ yet), so compare used + this file's size.
+        if quota_bytes and quota_bytes > 0:
+            _, usage = _txhub_incoming_usage(share_dir)
+            used = int(usage.get("bytes", 0)) if isinstance(usage, dict) else 0
+            try:
+                fsize = os.path.getsize(quarantine_path)
+            except OSError:
+                fsize = 0
+            if used + fsize > quota_bytes:
+                return 507, {"error": "incoming/ quota exceeded", "quota_bytes": int(quota_bytes),
+                             "used_bytes": used, "file_bytes": fsize}
 
-    # Create any missing parent dirs (root:root 0700) and grant recipients traverse (r-x).
-    made, d = [], os.path.dirname(target)
-    while d != base and d.startswith(base + os.sep) and not os.path.isdir(d):
-        made.append(d)
-        d = os.path.dirname(d)
-    for d in reversed(made):
-        os.makedirs(d, mode=0o700, exist_ok=True)
-    dir_spec = _txhub_acl_spec(users, groups, owner)               # r-x on dirs
-    if made and dir_spec:
-        _txhub_setfacl(dir_spec, made)
+        # Create any missing parent dirs (root:root 0700) and grant recipients traverse (r-x).
+        made, d = [], os.path.dirname(target)
+        while d != base and d.startswith(base + os.sep) and not os.path.isdir(d):
+            made.append(d)
+            d = os.path.dirname(d)
+        for d in reversed(made):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        dir_spec = _txhub_acl_spec(users, groups, owner)               # r-x on dirs
+        if made and dir_spec:
+            _txhub_setfacl(dir_spec, made)
 
-    os.rename(quarantine_path, target)                             # same filesystem => atomic move
+        os.rename(quarantine_path, target)                            # same filesystem => atomic move
     os.chmod(target, 0o640)
     file_ents = ([f"u:{owner}:r"] if owner else []) \
         + [f"u:{u}:r" for u in users if u] + [f"g:{g}:r" for g in groups if g]

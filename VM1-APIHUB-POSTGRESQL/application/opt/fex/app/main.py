@@ -234,7 +234,8 @@ _TXHUB_REAP_LOCK = 0x7478687562726561          # arbitrary constant advisory-loc
 
 
 async def _txhub_reaper():
-    from app.lister import txhub_reap
+    from app.lister import txhub_reap, txhub_quarantine_remove
+    from app.config import QUARANTINE_TTL_DAYS
     interval = int(os.getenv("FEX_TXHUB_REAP_INTERVAL_S", "300"))
     while True:
         try:
@@ -275,8 +276,23 @@ async def _txhub_reaper():
                                 "status = CASE WHEN status='active' THEN 'expired' ELSE status END WHERE id=$1", r["id"])
                         else:
                             log.warning("txhub_sweep_reap_failed", link_id=r["id"], error=err)
-                    if rows or legacy:
-                        log.info("txhub_sweep", shares=len(rows), legacy=len(legacy))
+                    # Auto-expire uploads left in quarantine too long (Finding 7): discard the bytes and
+                    # mark them rejected, so the shared quarantine area can't accrete pending files forever.
+                    stale = []
+                    if QUARANTINE_TTL_DAYS > 0:
+                        stale = await conn.fetch(
+                            "SELECT id, quarantine_path FROM txhub_uploads "
+                            "WHERE status IN ('scanning','pending') "
+                            "AND created_at < now() - make_interval(days => $1)", QUARANTINE_TTL_DAYS)
+                        for u in stale:
+                            await txhub_quarantine_remove(u["quarantine_path"])
+                            await conn.execute(
+                                "UPDATE txhub_uploads SET status='rejected', reviewed_by='system', "
+                                "reviewed_at=now(), review_comment='auto-expired from quarantine' WHERE id=$1",
+                                u["id"])
+                    if rows or legacy or stale:
+                        log.info("txhub_sweep", shares=len(rows), legacy=len(legacy),
+                                 quarantine_expired=len(stale))
                 finally:
                     await conn.execute("SELECT pg_advisory_unlock($1)", _TXHUB_REAP_LOCK)
         except asyncio.CancelledError:

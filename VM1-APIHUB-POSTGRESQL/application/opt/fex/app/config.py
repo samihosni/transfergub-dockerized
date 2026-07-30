@@ -133,6 +133,17 @@ APP_PASSWORDS_ENABLED = os.getenv("FEX_APP_PASSWORDS_ENABLED", "true").strip().l
 # this default). 0 = unlimited. Example: FEX_INCOMING_QUOTA_DEFAULT_BYTES=2147483648 for a 2 GiB default.
 INCOMING_QUOTA_DEFAULT_BYTES = int(os.getenv("FEX_INCOMING_QUOTA_DEFAULT_BYTES", "0"))
 
+# Hard ceiling on a SINGLE upload (bytes). Rejected early via Content-Length before any bytes are
+# buffered, and streamed (never read whole into memory) below it — closes the upload memory-DoS
+# (Finding 6). Keep in step with the nginx client_max_body_size.
+MAX_UPLOAD_BYTES = int(os.getenv("FEX_MAX_UPLOAD_BYTES", str(2 * 1024 ** 3)))          # 2 GiB
+# How many uploads one recipient may have AWAITING REVIEW at once, across all shares — stops a recipient
+# parking unbounded pending files in the shared quarantine area (Finding 7). 0 = unlimited.
+MAX_PENDING_PER_USER = int(os.getenv("FEX_MAX_PENDING_PER_USER", "25"))
+# Auto-expire uploads left in quarantine (scanning/pending) longer than this many days: the reaper
+# discards the bytes and marks them rejected (Finding 7). 0 = never expire.
+QUARANTINE_TTL_DAYS = int(os.getenv("FEX_QUARANTINE_TTL_DAYS", "14"))
+
 
 
 # ---------------------------------------------------------------------------

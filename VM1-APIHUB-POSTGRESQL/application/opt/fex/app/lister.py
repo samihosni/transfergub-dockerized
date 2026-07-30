@@ -260,14 +260,19 @@ async def txhub_setacl(share_dir: str, users: list, groups: list, owner: str = N
 
 
 # ── Gated-upload pipeline clients (quarantine → scan → promote) ─────────────────
-async def txhub_quarantine(upload_id: str, filename: str, data: bytes):
-    """Stream raw upload bytes into the lister's quarantine area (off any share). (data, error)."""
+async def txhub_quarantine(upload_id: str, filename: str, stream, size: int, max_bytes: int = 0):
+    """Stream raw upload bytes into the lister's quarantine area (off any share) WITHOUT buffering the
+    whole file in memory (Finding 6). `stream` is an async iterator of chunks; `size` is forwarded as the
+    Content-Length so the broker (which can't de-chunk) knows how much to read. (data, error)."""
+    if max_bytes and size and int(size) > max_bytes:
+        return None, f"too large ({int(size)} > {max_bytes} bytes)"
     try:
         async with httpx.AsyncClient(timeout=600.0) as c:
             r = await c.post(STORAGE_BROKER_URL + "/txhub/quarantine",
                              params={"uploadid": upload_id, "filename": filename},
-                             content=data,
-                             headers={**_secret_headers(), "Content-Type": "application/octet-stream"})
+                             content=stream,
+                             headers={**_secret_headers(), "Content-Type": "application/octet-stream",
+                                      "Content-Length": str(int(size))})
     except Exception as e:
         log.warning("lister_unreachable", error=str(e))
         return None, "lister unreachable"
