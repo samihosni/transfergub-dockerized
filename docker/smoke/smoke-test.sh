@@ -358,6 +358,30 @@ JSB="$TMP/saab-up.jar"; sso_login "$JSB" "$EXTERNAL" saabuser fexdemo >/dev/null
 check "$(curl -sk -o /dev/null -w '%{http_code}' -b "$JSB" -F "file=@$UPLD/clean.txt" -F "path=" -F "csrf_token=$CSRFSB" "$EXTERNAL/action/share/$RW_ID/upload")" 403 "a non-recipient cannot upload to a R/W share -> 403"
 for qid in "$RW_ID" "$RO_ID"; do curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$qid/delete"; done
 
+echo "== 5c-quinquies-b. incoming/ folder quota (R/W shares): ingest pre-check + root promote guard"
+# clean.txt is 27 bytes. Land two uploads pending under a generous cap, then tighten the cap below
+# their combined size so the authoritative root promote guard has to refuse the second one.
+RWQ_ID=$(jid "$(mkshare --data-urlencode "name=RW quota" --data-urlencode "access_mode=rw" --data-urlencode "https_auth_mode=sssd")")
+RWQ_TOK=$(setup "$RWQ_ID")
+curl -sk -b "$JB" -o /dev/null --data-urlencode "quota_bytes=100" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RWQ_ID/quota"
+QA=$(curl -sk -b "$J3" -F "file=@$UPLD/clean.txt" -F "path=a" -F "csrf_token=$CSRF3" "$EXTERNAL/action/share/$RWQ_ID/upload"); QA_ID=$(upid "$QA")
+QB=$(curl -sk -b "$J3" -F "file=@$UPLD/clean.txt" -F "path=b" -F "csrf_token=$CSRF3" "$EXTERNAL/action/share/$RWQ_ID/upload"); QB_ID=$(upid "$QB")
+has '"status":"pending"' "$QA" "under-quota upload -> pending (fits the 100-byte cap)"
+has '"status":"pending"' "$QB" "second upload -> pending (2x27B still under the 100B cap)"
+# Tighten the cap to 40 bytes: one 27B file fits, two do not.
+curl -sk -b "$JB" -o /dev/null --data-urlencode "quota_bytes=40" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RWQ_ID/quota"
+has '"status":"approved"' "$(curl -sk -b "$JB" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/upload/$QA_ID/approve")" "first file promotes into incoming/ (27B <= 40B cap)"
+check "$(curl -sk -o /dev/null -w '%{http_code}' -b "$JB" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/upload/$QB_ID/approve")" 507 "promote guard: approving the second file would exceed the cap -> 507 (bytes stay in quarantine)"
+check "$(curl -sk -o /dev/null -w '%{http_code}' -b "$J3" -F "file=@$UPLD/clean.txt" -F "path=c" -F "csrf_token=$CSRF3" "$EXTERNAL/action/share/$RWQ_ID/upload")" 507 "ingest pre-check: an over-quota contribution is refused up front -> 507 (never quarantined)"
+SG=$(curl -sk -b "$JB" "$INTERNAL/api/share/$RWQ_ID")
+has '"effective_quota_bytes":40' "$SG" "share detail reports the effective 40-byte cap"
+has '"incoming_used_bytes":27'   "$SG" "share detail reports live incoming/ usage (one promoted 27B file)"
+has '"incoming_quota_bytes"'     "$(curl -sk -b "$JB" "$INTERNAL/api/shares")" "the shares list surfaces incoming_quota_bytes"
+# Lifting the cap (0 = unlimited) lets contributions flow again.
+curl -sk -b "$JB" -o /dev/null --data-urlencode "quota_bytes=0" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RWQ_ID/quota"
+has '"status":"pending"' "$(curl -sk -b "$J3" -F "file=@$UPLD/clean.txt" -F "path=c" -F "csrf_token=$CSRF3" "$EXTERNAL/action/share/$RWQ_ID/upload")" "raising the cap to 0 (unlimited) lets uploads resume"
+curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$RWQ_ID/delete"
+
 echo "== 5c-sexies. upload channels: WebDAV PUT (mount) + CLI (curl -T) — both gated"
 RWC_ID=$(jid "$(mkshare --data-urlencode "name=RW channels" --data-urlencode "access_mode=rw" --data-urlencode "webdav_auth_mode=sssd" --data-urlencode "https_auth_mode=sssd")")
 RWC_TOK=$(setup "$RWC_ID")

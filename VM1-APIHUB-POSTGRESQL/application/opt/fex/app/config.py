@@ -125,6 +125,14 @@ SHARE_REQUESTS_ENABLED = os.getenv("FEX_SHARE_REQUESTS_ENABLED", "true").strip()
 APP_PASSWORDS_ENABLED = os.getenv("FEX_APP_PASSWORDS_ENABLED", "true").strip().lower() \
     not in ("0", "false", "no", "off")
 
+# Folder quota for R/W shares' incoming/ directory (the only writable location). A partner's uploads
+# are confined to incoming/; this caps that folder's total size. Enforced in software (an application
+# folder quota) at the root-run promote choke point plus a pre-check at upload time — the dev Lustre
+# stand-in has no kernel project-quota support (see docker-compose lustre stand-in). This is the GLOBAL
+# DEFAULT in bytes; a per-share txhub_shares.incoming_quota_bytes overrides it (NULL there = inherit
+# this default). 0 = unlimited. Example: FEX_INCOMING_QUOTA_DEFAULT_BYTES=2147483648 for a 2 GiB default.
+INCOMING_QUOTA_DEFAULT_BYTES = int(os.getenv("FEX_INCOMING_QUOTA_DEFAULT_BYTES", "0"))
+
 
 
 # ---------------------------------------------------------------------------

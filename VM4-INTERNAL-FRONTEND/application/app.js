@@ -1598,6 +1598,17 @@ async function openShareEditModal(id, name, prefill) {
                 </div>
                 <div style="flex:1;min-width:220px;font-size:11.5px;color:var(--muted);line-height:1.5">Recipients can contribute files into the share's <b style="color:#b9bed0;font-weight:600">incoming/</b> folder (the only writable spot). Every upload is quarantined off the share, AV-scanned, and held until an internal reviewer approves it. Add-only — a colliding name is refused, never overwritten.</div>
               </div>
+              <div id="se-quota-box" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);display:none">
+                <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+                  <b style="font-size:13px;font-weight:650">Upload quota</b>
+                  <div style="display:flex;align-items:center;gap:7px">
+                    <input id="se-quota" type="number" min="0" step="1" placeholder="default"
+                           style="width:110px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 10px;font-size:13px" />
+                    <span style="color:var(--muted);font-size:12.5px">MB</span>
+                  </div>
+                  <div style="flex:1;min-width:220px;font-size:11.5px;color:var(--muted);line-height:1.5">Caps the total size of the <b style="color:#b9bed0;font-weight:600">incoming/</b> folder. Blank = the system default, <b style="color:#b9bed0;font-weight:600">0</b> = unlimited. Uploads that would exceed it are refused (the contributor is told the folder is full).<span id="se-quota-usage" style="display:block;margin-top:4px;color:var(--body)"></span></div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1661,6 +1672,29 @@ async function openShareEditModal(id, name, prefill) {
         _authSet(m, 'se-sftp',  cur.sftp_auth_mode === 'sssd' ? 'sssd' : 'off');
         const asel  = m.querySelector('#se-access');
         _segWire(asel); _segSet(asel, cur.access_mode === 'rw' ? 'rw' : 'ro');
+        // Upload quota (R/W only): show the control when Read-write is selected, and load the current
+        // per-share cap + live incoming/ usage from the share detail endpoint.
+        (function initQuota() {
+            const box = m.querySelector('#se-quota-box'), qin = m.querySelector('#se-quota');
+            if (!box || !qin) return;
+            const MB = 1048576;
+            const fmt = b => b == null ? '—'
+                : b >= MB ? (b / MB).toFixed(1) + ' MB'
+                : b >= 1024 ? (b / 1024).toFixed(0) + ' KB' : b + ' B';
+            const syncVis = () => { box.style.display = (asel.dataset.v === 'rw') ? 'block' : 'none'; };
+            asel.querySelectorAll('button').forEach(b => b.addEventListener('click', syncVis));
+            syncVis();
+            (async () => {
+                try {
+                    const sd = await (await fetch('/api/share/' + id)).json();
+                    if (sd.incoming_quota_bytes != null) qin.value = String(Math.round(sd.incoming_quota_bytes / MB));
+                    const eff = sd.effective_quota_bytes || 0;
+                    const usageEl = m.querySelector('#se-quota-usage');
+                    if (usageEl) usageEl.textContent =
+                        `Currently ${fmt(sd.incoming_used_bytes)} in incoming/ · cap ${eff > 0 ? fmt(eff) : 'unlimited'}.`;
+                } catch { /* leave placeholder */ }
+            })();
+        })();
         const shared  = m.querySelector('#se-wdav-shared');
         const peruser = m.querySelector('#se-wdav-peruser');
         const msg     = m.querySelector('#se-wdav-msg');
@@ -1704,6 +1738,15 @@ async function openShareEditModal(id, name, prefill) {
             // Persist the read-only / read-write choice alongside the auth modes.
             const afd = new FormData(); afd.append('access_mode', asel.dataset.v || 'ro'); afd.append('csrf_token', csrf());
             await fetch('/action/share/' + id + '/access-mode', { method: 'POST', body: afd }).catch(() => {});
+            // Persist the incoming/ upload quota (blank = system default; a whole number of MB → bytes; 0 = unlimited).
+            const qraw = (m.querySelector('#se-quota')?.value || '').trim();
+            let quotaVal = null;
+            if (qraw === '') quotaVal = 'default';
+            else if (!isNaN(parseFloat(qraw))) quotaVal = String(Math.max(0, Math.round(parseFloat(qraw) * 1048576)));
+            if (quotaVal !== null) {
+                const qfd = new FormData(); qfd.append('quota_bytes', quotaVal); qfd.append('csrf_token', csrf());
+                await fetch('/action/share/' + id + '/quota', { method: 'POST', body: qfd }).catch(() => {});
+            }
             setMsg('Saved ✓');
             if (d.webdav_password)
                 await _showSecretOnce(d.webdav_password, { title: 'Shared TransferHUB password',

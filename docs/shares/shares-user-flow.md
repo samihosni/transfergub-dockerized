@@ -991,13 +991,35 @@ real AV/EDR engine, and held until a **human on the inside** signs off — and e
 **extend** the share, never rewrite it. It gives partners a genuine drop-box while keeping the curator
 in full control of what actually enters the shared space.
 
-> **Current limits (v1 — worth stating).** The gate scans on the way *in*, but the pending queue today
-> has **no TTL, size cap, per-partner quota, or re-scan at approval time** — a file approved days later
-> was scanned against the signatures current when it *arrived*, not at promotion. And reviewer
-> notification is **pull, not push**: the approvals nav badge only helps someone already logged in; there
-> is no email/alert when an upload lands. These are deliberate first-version simplifications, not
-> security guarantees — size/rate/TTL limits, a re-scan-on-promote, and reviewer notifications are the
-> obvious next hardening steps.
+> **Current limits (v1 — worth stating).** A per-share **`incoming/` folder quota** now caps how much a
+> share can hold (§8.6), but the pending queue still has **no TTL or re-scan at approval time** — a file
+> approved days later was scanned against the signatures current when it *arrived*, not at promotion. And
+> reviewer notification is **pull, not push**: the approvals nav badge only helps someone already logged
+> in; there is no email/alert when an upload lands. These are deliberate first-version simplifications,
+> not security guarantees — a re-scan-on-promote and reviewer notifications are the obvious next steps.
+
+### 8.6 Folder quota on `incoming/`
+
+A read-write share can carry a **quota** on its `incoming/` folder — a cap on the *total* size a partner's
+contributions may occupy. A curator sets it in the share editor's **Settings** tab (the **Upload quota**
+field, in MB) right under the Read-write toggle; the field shows the current usage and the effective cap.
+Leave it **blank** to inherit the system default (`FEX_INCOMING_QUOTA_DEFAULT_BYTES`, unlimited unless the
+operator sets it), or enter **0** for explicitly unlimited.
+
+Enforcement is a **folder quota** applied in software — not a kernel/filesystem project quota — so it
+behaves identically on the dev stand-in and on production Lustre. It is checked in two places:
+
+- **At upload** — the portal/WebDAV/CLI ingest rejects a contribution up front (HTTP **507**) if the
+  promoted content already in `incoming/` **plus** the uploads still awaiting review **plus** the new file
+  would exceed the cap. The contributor is told the folder is full.
+- **At approval** — the root **`/txhub/promote`** step is the authoritative guard: it re-measures
+  `incoming/` and refuses (**507**) to promote a file that would push the folder over its cap, leaving the
+  bytes safely in quarantine (a reviewer can still reject them, or a curator can raise the quota). This
+  matters because several uploads can sit pending at once, or the cap can be lowered after they arrived.
+
+Raising or clearing the quota takes effect immediately for the *next* upload/approval; content already in
+`incoming/` is never touched. *(Production may additionally set a real Lustre project quota on the folder as
+kernel-level defence-in-depth — that's an operator choice layered on top of this application check.)*
 
 > **Under the hood.** All three channels converge on one ingest path. The **portal** POSTs multipart to
 > **`apihub`** `/action/share/{id}/upload`; **WebDAV PUT** and **CLI** hit **`datamover-nginx`**, which —

@@ -297,13 +297,15 @@ async def txhub_scan(path: str):
 
 
 async def txhub_promote(quarantine_path: str, share_dir: str, dest_rel: str,
-                        users: list, groups: list, owner: str = None):
-    """Move an approved, scanned upload from quarantine into the share (add-only). (data, error)."""
+                        users: list, groups: list, owner: str = None, quota_bytes: int = None):
+    """Move an approved, scanned upload from quarantine into the share (add-only). quota_bytes (>0)
+    caps the incoming/ folder — the broker refuses (507) a promote that would exceed it. (data, error)."""
     try:
         async with httpx.AsyncClient(timeout=120.0) as c:
             r = await c.post(STORAGE_BROKER_URL + "/txhub/promote",
                              json={"quarantine_path": quarantine_path, "share_dir": share_dir,
-                                   "dest_rel": dest_rel, "users": users, "groups": groups, "owner": owner},
+                                   "dest_rel": dest_rel, "users": users, "groups": groups, "owner": owner,
+                                   "quota_bytes": quota_bytes},
                              headers=_secret_headers())
     except Exception as e:
         log.warning("lister_unreachable", error=str(e))
@@ -311,9 +313,43 @@ async def txhub_promote(quarantine_path: str, share_dir: str, dest_rel: str,
     if r.status_code == 200:
         return r.json(), None
     try:
+        j = r.json()
+    except Exception:
+        return None, f"http {r.status_code}"
+    if r.status_code == 507:                                    # folder-quota refusal — enrich the message
+        return None, _fmt_bytes(j.get("used_bytes", 0)) + " already in incoming/, this file adds " \
+            + _fmt_bytes(j.get("file_bytes", 0)) + " — over the " \
+            + _fmt_bytes(j.get("quota_bytes", 0)) + " quota"
+    return None, j.get("error", f"http {r.status_code}")
+
+
+async def txhub_incoming_usage(share_dir: str):
+    """Bytes currently under a R/W share's incoming/ folder (root-side, authoritative). (bytes, error)."""
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as c:
+            r = await c.post(STORAGE_BROKER_URL + "/txhub/incoming-usage",
+                             json={"share_dir": share_dir}, headers=_secret_headers())
+    except Exception as e:
+        log.warning("lister_unreachable", error=str(e))
+        return None, "lister unreachable"
+    if r.status_code == 200:
+        return int(r.json().get("bytes", 0)), None
+    try:
         return None, r.json().get("error", f"http {r.status_code}")
     except Exception:
         return None, f"http {r.status_code}"
+
+
+def _fmt_bytes(n: int) -> str:
+    """Human byte size for user-facing quota messages (binary units)."""
+    try:
+        n = float(n or 0)
+    except (TypeError, ValueError):
+        return "0 B"
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return (f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}")
+        n /= 1024
 
 
 async def txhub_ensure_incoming(share_dir: str, users: list, groups: list, owner: str = None):

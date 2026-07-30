@@ -105,6 +105,13 @@ CREATE INDEX IF NOT EXISTS idx_txhub_webdav_pw_share ON txhub_webdav_passwords (
 -- internally approved before it is promoted into the share (see txhub_uploads).
 ALTER TABLE txhub_shares ADD COLUMN IF NOT EXISTS access_mode TEXT NOT NULL DEFAULT 'ro';  -- 'ro' | 'rw'
 
+-- Folder quota on a R/W share's incoming/ directory (the only writable location). This is an
+-- APPLICATION-level per-folder byte cap: the dev Lustre stand-in is a shared sub-directory with no
+-- kernel project-quota support, so it is enforced in software at the root-run promote choke point plus
+-- a pre-check at upload time (prod may additionally layer a real `lfs setquota` as defense-in-depth).
+-- NULL = inherit the global default (FEX_INCOMING_QUOTA_DEFAULT_BYTES); 0 = unlimited; >0 = byte cap.
+ALTER TABLE txhub_shares ADD COLUMN IF NOT EXISTS incoming_quota_bytes BIGINT;  -- NULL=default, 0=unlimited
+
 -- The gated inbound pipeline: each partner upload lands in quarantine, is scanned, then waits for an
 -- internal (VCC/ZA) approval before the lister promotes it into the share at the uploader-chosen path.
 CREATE TABLE IF NOT EXISTS txhub_uploads (

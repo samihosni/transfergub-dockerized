@@ -15,14 +15,14 @@ from fastapi.responses import JSONResponse
 from app import db, audit, webdav_pw
 from app.logging_conf import log
 from app.utils import now_utc, file_path_hash
-from app.config import LUSTRE_LISTER_ROOT, BROKER_SECRET, APP_PASSWORDS_ENABLED
+from app.config import LUSTRE_LISTER_ROOT, BROKER_SECRET, APP_PASSWORDS_ENABLED, INCOMING_QUOTA_DEFAULT_BYTES
 from app.auth.session import require_role, require_session, verify_csrf
 from app.lister import (
     _to_lister_path, _lister_under_mounts, _nfs_under_mounts, _lister_volume_root,
     txhub_create, txhub_add, txhub_reap, nfs_list, lister_principals,
     txhub_precheck, txhub_remove, txhub_setacl,
     txhub_quarantine, txhub_scan, txhub_promote, txhub_quarantine_remove,
-    txhub_ensure_incoming,
+    txhub_ensure_incoming, txhub_incoming_usage, _fmt_bytes,
 )
 from app.routes.links import _parse_users, _parse_groups
 from app.routes.orgs import _org_groups
@@ -451,8 +451,71 @@ async def share_access_mode(nid: int, request: Request, access_mode: str = Form(
     return {"status": "success", "access_mode": amode}
 
 
+# ── incoming/ folder quota (R/W shares) ──────────────────────────────────────
+@router.post("/action/share/{nid}/quota")
+async def share_quota(nid: int, request: Request, quota_bytes: str = Form(...),
+                      csrf_token: str = Form(...),
+                      user: dict = Depends(require_role(["VCC_USER", "ZA_USER"]))):
+    """Set a R/W share's incoming/ folder quota (bytes). '' / 'default' inherits the global default;
+    an integer otherwise (0 = unlimited). Content already in incoming/ is never touched — the cap is
+    checked only against future uploads/promotes."""
+    if not verify_csrf(request, csrf_token):
+        raise HTTPException(status_code=403, detail="CSRF check failed")
+    n = await _active_share(nid, user)
+    q = _parse_quota(quota_bytes)
+    await db.pg_pool.execute("UPDATE txhub_shares SET incoming_quota_bytes=$1 WHERE id=$2", q, nid)
+    await audit.record("share.quota", category=audit.ADMIN, target=n["share_dir"],
+                       target_type="share", target_id=nid,
+                       detail={"incoming_quota_bytes": q, "effective_bytes": _effective_quota(q)},
+                       **audit.ctx(request, user))
+    return {"status": "success", "incoming_quota_bytes": q, "effective_quota_bytes": _effective_quota(q)}
+
+
 # ── Gated uploads: recipient contributes → quarantine → AV scan → pending ────
 TXHUB_INCOMING = "incoming"        # the ONLY writable folder in a R/W share (mirrors the broker)
+
+
+def _effective_quota(row_quota) -> int:
+    """A share's effective incoming/ folder quota in bytes: the per-share value if set, else the
+    global default (FEX_INCOMING_QUOTA_DEFAULT_BYTES). 0 (either place) means unlimited."""
+    q = row_quota if row_quota is not None else INCOMING_QUOTA_DEFAULT_BYTES
+    try:
+        return max(0, int(q or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_quota(raw: str):
+    """Parse the editor's quota field into a stored value: '' / 'default' → None (inherit default);
+    an integer number of BYTES otherwise (0 = unlimited). Rejects negatives / non-numbers (400)."""
+    s = (raw or "").strip().lower()
+    if s in ("", "default"):
+        return None
+    try:
+        v = int(s)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Quota must be a whole number of bytes (0 = unlimited)")
+    if v < 0:
+        raise HTTPException(status_code=400, detail="Quota cannot be negative")
+    return v
+
+
+async def _incoming_room(share_id: int, share_dir: str, quota_bytes: int, incoming: int) -> None:
+    """Pre-check the folder quota at upload time (fast partner feedback before we quarantine bytes).
+    Projected usage = promoted files already in incoming/ + still-pending uploads + this new file.
+    Authoritative enforcement is the root promote guard; this only rejects the obvious over-quota case."""
+    if not quota_bytes or quota_bytes <= 0:
+        return
+    used, _ = await txhub_incoming_usage(share_dir)             # promoted bytes in incoming/
+    used = used or 0
+    pending = await db.pg_pool.fetchval(
+        "SELECT COALESCE(SUM(size_bytes),0) FROM txhub_uploads "
+        "WHERE share_id=$1 AND status IN ('scanning','pending')", share_id) or 0
+    if used + int(pending) + int(incoming) > quota_bytes:
+        raise HTTPException(status_code=507, detail=(
+            "The share's incoming/ folder is full — "
+            f"{_fmt_bytes(used + int(pending))} of the {_fmt_bytes(quota_bytes)} quota is in use "
+            "(including uploads awaiting review). Ask a curator to review or raise the quota."))
 
 
 def _clean_rel(p: str) -> str:
@@ -471,9 +534,11 @@ def _incoming_dest(rel: str) -> str:
     return TXHUB_INCOMING + "/" + "/".join(parts)
 
 
-async def _ingest_upload(share_id, share_dir, uname, dest_rel, channel, data, ip=None):
-    """Shared ingest for ALL upload channels: quarantine the bytes, AV/EDR-scan them, and register a
-    txhub_uploads row (clean→pending review, infected/error→discarded). Returns the status payload."""
+async def _ingest_upload(share_id, share_dir, uname, dest_rel, channel, data, ip=None, quota_bytes=0):
+    """Shared ingest for ALL upload channels: enforce the incoming/ folder quota, quarantine the bytes,
+    AV/EDR-scan them, and register a txhub_uploads row (clean→pending review, infected/error→discarded).
+    Returns the status payload."""
+    await _incoming_room(share_id, share_dir, quota_bytes, len(data))   # 507 if the folder is full
     filename = os.path.basename(dest_rel) or "upload.bin"
     q, err = await txhub_quarantine(secrets.token_urlsafe(12), filename, data)
     if err or not q:
@@ -512,7 +577,7 @@ async def share_upload(nid: int, request: Request, file: UploadFile = File(...),
     if not verify_csrf(request, csrf_token):
         raise HTTPException(status_code=403, detail="CSRF check failed")
     n = await db.pg_pool.fetchrow(
-        "SELECT id, share_dir, status, access_mode, recipient_users, recipient_groups "
+        "SELECT id, share_dir, status, access_mode, incoming_quota_bytes, recipient_users, recipient_groups "
         "FROM txhub_shares WHERE id=$1", nid)
     if not n or n["status"] != "active":
         raise HTTPException(status_code=404, detail="Share not found")
@@ -529,7 +594,7 @@ async def share_upload(nid: int, request: Request, file: UploadFile = File(...),
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
     return await _ingest_upload(n["id"], n["share_dir"], uname, dest_rel, "portal", data,
-                                ip=audit.client_ip(request))
+                                ip=audit.client_ip(request), quota_bytes=_effective_quota(n["incoming_quota_bytes"]))
 
 
 @router.api_route("/internal/upload", methods=["POST", "PUT"])
@@ -549,7 +614,8 @@ async def internal_upload(request: Request):
     if not uname or not token or not dest_rel:
         raise HTTPException(status_code=400, detail="missing user/token/destination")
     row = await db.pg_pool.fetchrow(
-        "SELECT n.id, n.share_dir, n.status, n.access_mode FROM links l JOIN txhub_shares n ON n.id=l.share_id "
+        "SELECT n.id, n.share_dir, n.status, n.access_mode, n.incoming_quota_bytes "
+        "FROM links l JOIN txhub_shares n ON n.id=l.share_id "
         "WHERE l.dm_token=$1 AND l.status='active' AND l.expires_at > now()", token)
     if not row or row["status"] != "active":
         raise HTTPException(status_code=404, detail="unknown share")
@@ -564,7 +630,8 @@ async def internal_upload(request: Request):
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
     return await _ingest_upload(row["id"], row["share_dir"], uname, dest_rel, channel, data,
-                                ip=audit.client_ip(request))
+                                ip=audit.client_ip(request),
+                                quota_bytes=_effective_quota(row["incoming_quota_bytes"]))
 
 
 @router.get("/api/uploads")
@@ -596,16 +663,21 @@ async def approve_upload(uid: int, request: Request, csrf_token: str = Form(...)
         raise HTTPException(status_code=403, detail="CSRF check failed")
     u = await db.pg_pool.fetchrow(
         """SELECT u.id, u.share_id, u.quarantine_path, u.dest_rel_path, u.uploaded_by, u.status,
-                  n.share_dir, n.recipient_users, n.recipient_groups, n.created_by
+                  n.share_dir, n.recipient_users, n.recipient_groups, n.created_by, n.incoming_quota_bytes
              FROM txhub_uploads u JOIN txhub_shares n ON n.id = u.share_id WHERE u.id=$1""", uid)
     if not u:
         raise HTTPException(status_code=404, detail="Upload not found")
     if u["status"] != "pending":
         raise HTTPException(status_code=409, detail=f"Upload is '{u['status']}', not pending")
     owner = (u["created_by"] or "").split("@", 1)[0] or None
+    # The root promote is the authoritative folder-quota guard — it refuses (507) if this file would
+    # push incoming/ past the cap, and the bytes stay in quarantine (the curator can still reject them).
     res, err = await txhub_promote(u["quarantine_path"], u["share_dir"], u["dest_rel_path"],
-                                   list(u["recipient_users"] or []), list(u["recipient_groups"] or []), owner)
+                                   list(u["recipient_users"] or []), list(u["recipient_groups"] or []), owner,
+                                   quota_bytes=_effective_quota(u["incoming_quota_bytes"]))
     if err or not res:
+        if "quota" in (err or ""):
+            raise HTTPException(status_code=507, detail=f"Can't approve — {err}. Reject it or raise the share's quota.")
         code = 409 if (err or "").endswith("(add-only)") else 502
         raise HTTPException(status_code=code, detail=f"Promote failed: {err or 'unknown'}")
     await db.pg_pool.execute(
@@ -650,6 +722,7 @@ async def shares_list(request: Request, user: dict = Depends(require_role(["VCC_
         """SELECT n.id, n.name, n.volume, n.slug, n.recipient_users, n.recipient_groups, n.recipient_orgs,
                   n.created_at, n.created_by, n.webdav_auth_mode, n.webdav_pw_scope,
                   n.https_auth_mode, n.https_pw_scope, n.access_mode, n.sftp_auth_mode,
+                  n.incoming_quota_bytes,
                   (SELECT count(*)      FROM links l WHERE l.share_id = n.id AND l.status='active'
                      AND l.expires_at > now())                                    AS active_links,
                   (SELECT max(expires_at) FROM links l WHERE l.share_id = n.id AND l.status='active'
@@ -673,6 +746,9 @@ async def shares_list(request: Request, user: dict = Depends(require_role(["VCC_
         "https_pw_scope": r["https_pw_scope"],
         "access_mode": r["access_mode"] or "ro",
         "sftp_auth_mode": r["sftp_auth_mode"] or "off",
+        # Raw per-share quota (None = inherit default) + the resolved effective cap (0 = unlimited).
+        "incoming_quota_bytes": r["incoming_quota_bytes"],
+        "effective_quota_bytes": _effective_quota(r["incoming_quota_bytes"]),
         "created_by": (r["created_by"] or "").split("@", 1)[0],
         "created_at": r["created_at"].isoformat() if r["created_at"] else None,
     } for r in rows]}
@@ -705,11 +781,21 @@ async def share_get(nid: int, request: Request, path: str = "",
                       "link_type":   info["link_type"]   if info else None,
                       "source_path": info["source_path"] if info else None,
                       "granted":     bool(info["granted"]) if info else False})
+    # Folder-quota context for the editor: the raw per-share value, the resolved effective cap, and —
+    # for a R/W share — how many bytes are currently sitting in incoming/ (root-side, authoritative).
+    eff_quota = _effective_quota(n["incoming_quota_bytes"])
+    used_bytes = None
+    if (n["access_mode"] or "ro") == "rw":
+        used_bytes, _ = await txhub_incoming_usage(base)
     return {
         "id": n["id"], "name": n["name"], "share_dir": base, "path": rel, "volume": n["volume"],
         "recipient_users": list(n["recipient_users"]), "recipient_groups": list(n["recipient_groups"]),
         "recipient_orgs": list(n["recipient_orgs"]),
         "active_links": active_links or 0,
+        "access_mode": n["access_mode"] or "ro",
+        "incoming_quota_bytes": n["incoming_quota_bytes"],
+        "effective_quota_bytes": eff_quota,
+        "incoming_used_bytes": used_bytes,
         "files": files, "error": err,
     }
 

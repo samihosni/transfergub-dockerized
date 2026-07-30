@@ -468,11 +468,15 @@ def _txhub_quarantine_remove(path):
     return 200, {"removed": True}
 
 
-def _txhub_promote(quarantine_path, share_dir, dest_rel, users, groups, owner=None):
+def _txhub_promote(quarantine_path, share_dir, dest_rel, users, groups, owner=None, quota_bytes=None):
     """Move an APPROVED, scanned upload from quarantine into the share at the uploader-chosen
     dest_rel (add-only: refuse if the destination already exists). Any new parent dirs get the
     recipient traverse ACL; the file gets the recipient read ACL — so it's readable exactly like
-    curated content when served setuid."""
+    curated content when served setuid.
+
+    quota_bytes (>0) caps the total size of the share's incoming/ folder: this root-run promote is
+    the authoritative folder-quota guard (the dev Lustre stand-in can't enforce a kernel quota), so a
+    promote that would push incoming/ past the cap is refused (507) and the bytes stay in quarantine."""
     if not _under_quarantine(quarantine_path) or not os.path.isfile(quarantine_path):
         return 400, {"error": "not a quarantine file"}
     if not _TXHUB_NS_RE.search(share_dir):
@@ -491,6 +495,19 @@ def _txhub_promote(quarantine_path, share_dir, dest_rel, users, groups, owner=No
         return 403, {"error": "uploads must target the incoming/ folder"}
     if os.path.exists(target):
         return 409, {"error": "destination already exists (add-only)"}
+
+    # Application folder-quota guard: refuse if promoting this file would push incoming/ over its cap.
+    # The file is still in quarantine (not counted in incoming/ yet), so compare used + this file's size.
+    if quota_bytes and quota_bytes > 0:
+        _, usage = _txhub_incoming_usage(share_dir)
+        used = int(usage.get("bytes", 0)) if isinstance(usage, dict) else 0
+        try:
+            fsize = os.path.getsize(quarantine_path)
+        except OSError:
+            fsize = 0
+        if used + fsize > quota_bytes:
+            return 507, {"error": "incoming/ quota exceeded", "quota_bytes": int(quota_bytes),
+                         "used_bytes": used, "file_bytes": fsize}
 
     # Create any missing parent dirs (root:root 0700) and grant recipients traverse (r-x).
     made, d = [], os.path.dirname(target)
@@ -536,6 +553,30 @@ def _txhub_ensure_incoming(share_dir, users, groups, owner=None):
     if spec:
         _txhub_setfacl(spec, [inc])
     return 200, {"incoming": os.path.relpath(inc, base)}
+
+
+def _txhub_incoming_usage(share_dir):
+    """Sum the bytes of regular files currently under a R/W share's incoming/ folder — the
+    authoritative figure for the application folder-quota check. Runs as root (incoming/ is
+    root-owned 0700). Returns {bytes, files}; an absent incoming/ (e.g. R/O share) reports zero."""
+    if not _TXHUB_NS_RE.search(share_dir or ""):
+        return 400, {"error": "not a share dir"}
+    base = os.path.realpath(share_dir)
+    if not os.path.isdir(base):
+        return 404, {"error": "share missing"}
+    inc = os.path.join(base, TXHUB_INCOMING)
+    total = files = 0
+    if os.path.isdir(inc):
+        for root, _dirs, names in os.walk(inc):
+            for n in names:
+                try:
+                    st = os.lstat(os.path.join(root, n))
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    total += st.st_size
+                    files += 1
+    return 200, {"bytes": total, "files": files}
 
 
 def _txhub_principals(users, groups):
@@ -1059,7 +1100,7 @@ class Handler(BaseHTTPRequestHandler):
         if p not in ("/txhub/share", "/txhub/add", "/txhub/reap",
                      "/txhub/precheck", "/txhub/remove", "/txhub/setacl",
                      "/txhub/scan", "/txhub/promote", "/txhub/quarantine-remove",
-                     "/txhub/ensure-incoming"):
+                     "/txhub/ensure-incoming", "/txhub/incoming-usage"):
             return self._json(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length", 0) or 0)
         try:
@@ -1089,11 +1130,14 @@ class Handler(BaseHTTPRequestHandler):
                 code, res = _txhub_scan(body.get("path") or "")
             elif p == "/txhub/promote":              # move an approved upload into the share
                 code, res = _txhub_promote(body.get("quarantine_path") or "", body.get("share_dir") or "",
-                                           body.get("dest_rel") or "", users, groups, owner)
+                                           body.get("dest_rel") or "", users, groups, owner,
+                                           quota_bytes=body.get("quota_bytes"))
             elif p == "/txhub/quarantine-remove":    # discard a rejected/consumed upload
                 code, res = _txhub_quarantine_remove(body.get("path") or "")
             elif p == "/txhub/ensure-incoming":      # create+ACL a R/W share's incoming/ drop folder
                 code, res = _txhub_ensure_incoming(body.get("share_dir") or "", users, groups, owner)
+            elif p == "/txhub/incoming-usage":       # bytes currently under the share's incoming/ folder
+                code, res = _txhub_incoming_usage(body.get("share_dir") or "")
             else:
                 code, res = _txhub_reap(body.get("share_dir") or "")
         except subprocess.CalledProcessError as ex:                 # setfacl (e.g. unknown principal)
