@@ -12,9 +12,10 @@ EXTERNAL="https://localhost:${FEX_EXTERNAL_PORT:-9444}"
 APP_PORT="${FEX_APP_PORT:-8444}"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIP=0
 ok()   { echo "  ✓ $1"; PASS=$((PASS+1)); }
 bad()  { echo "  ✗ $1"; FAIL=$((FAIL+1)); }
+skip() { echo "  ⊘ $1 — SKIPPED"; SKIP=$((SKIP+1)); }
 check(){ if [ "$1" = "$2" ]; then ok "$3"; else bad "$3 (got: $1, want: $2)"; fi; }
 has()  { if echo "$2" | grep -q "$1"; then ok "$3"; else bad "$3 (missing: $1)"; fi; }
 no()   { if echo "$2" | grep -q "$1"; then bad "$3 (unexpected: $1)"; else ok "$3"; fi; }
@@ -95,6 +96,23 @@ g2o() { echo "$ORGS_JSON" | python3 -c 'import sys,json
 single={o["groups"][0]: o["id"] for o in json.load(sys.stdin).get("orgs",[]) if len(o.get("groups",[]))==1}
 print(",".join(str(single[g]) for g in sys.argv[1].split(",") if g in single))' "$1"; }
 OID_THALES=$(g2o grp-3pp-thales); OID_SAAB=$(g2o grp-3pp-saab); OID_HPE=$(g2o hpe-access)
+
+# ── Feature gates ──────────────────────────────────────────────────────────
+# Skip sections for features turned OFF in this deployment, so a run stays clean. Default: auto-detect
+# from the running apihub's /api/files capabilities ($FB). Force explicitly with the env vars:
+#   SMOKE_APP_PASSWORDS=1|0   — txhub internal (app-password) auth: §5c-bis/ter(c)/quater/quater-bis
+#   SMOKE_SHARE_REQUESTS=1|0  — 3P share change-request/approval lifecycle: §12
+echo "$FB" | grep -q '"app_passwords_enabled":true'  && _APPPW_DFLT=1 || _APPPW_DFLT=0
+echo "$FB" | grep -q '"share_requests_enabled":true' && _REQ_DFLT=1   || _REQ_DFLT=0
+SMOKE_APP_PASSWORDS="${SMOKE_APP_PASSWORDS:-$_APPPW_DFLT}"
+SMOKE_SHARE_REQUESTS="${SMOKE_SHARE_REQUESTS:-$_REQ_DFLT}"
+APS_ID=""; APR_ID=""; IND_ID=""   # keep the §5c-ter cleanup loop safe under `set -u` when app-pw is gated
+# Helpers used by BOTH the (gated) app-password sections and later always-run sections — hoisted here so a
+# gated-off section never leaves a later one undefined. (addf/pub are defined in §5c-ter, which always
+# runs before setup() is ever called; function bodies bind lazily so the forward reference is fine.)
+CSRF3=$(awk '/fex_csrf/{print $7}' "$J3")
+jid()   { echo "$1" | grep -oE '"id":[0-9]+' | head -1 | grep -oE '[0-9]+'; }
+setup() { addf "$1" /mnt/remote_tmp/public/readme.txt; pub "$1"; }
 
 # Postgres query helper (share_dir lookups, ledger checks) — defined early so any section can use it.
 NSPSQL="docker compose exec -T postgres psql -U ${POSTGRES_USER:-fex_api} -d ${POSTGRES_DB:-fexdb} -tAc"
@@ -177,6 +195,7 @@ DAV_DENY=$(echo "$WDAV_DENY" | grep -oE 'https://[^"]*/dav/[^"]*' | head -1); DA
 check "$(curl -sk -o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 1' $DAVU "$DAV_DENY/")" 403 "ACL: WebDAV PROPFIND of a folder the RECIPIENT cannot read -> 403 (setuid, no bypass)"
 
 echo "== 5c-bis. per-share WebDAV auth mode: app-passwords (same directory login, our secret)"
+if [ "$SMOKE_APP_PASSWORDS" = "1" ]; then
 DAVBASE="https://localhost:${FEX_DATAMOVER_PORT:-9445}/dav"
 # --- app_password + SHARED: one secret for the whole share, returned once at create ---
 APS=$(curl -sk -b "$JB" --data-urlencode "name=AppPw shared" --data-urlencode "recipient_orgs=$OID_THALES" \
@@ -216,6 +235,10 @@ check "$(curl -sk -o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 1' -u "3
 # Boundary: the shared-secret reveal endpoint refuses a share that isn't shared-scope (this one is per-user).
 check "$(curl -sk -b "$J3" -o /dev/null -w '%{http_code}' "$EXTERNAL/action/share/$APR_ID/shared-webdav-password")" 400 "shared-secret reveal on a per-user (non-shared) share -> 400"
 
+else
+  skip "5c-bis WebDAV app-password auth (FEX_APP_PASSWORDS_ENABLED off)"
+fi
+
 echo "== 5c-ter. per-share HTTPS direct-download auth (independent of WebDAV; single file + archive)"
 DMBASE="https://localhost:${FEX_DATAMOVER_PORT:-9445}"
 mkshare() { curl -sk -b "$JB" "$@" --data-urlencode "recipient_orgs=$OID_THALES" --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new"; }
@@ -236,6 +259,7 @@ ZMAGIC=$(curl -sk -u 3puser:fexdemo "$DMBASE/share-archive/$HS_TOK?item=readme.t
 HOFF_ID=$(mkshare --data-urlencode "name=HttpsDL off" | grep -oE '"id":[0-9]+' | head -1 | grep -oE '[0-9]+')
 addf "$HOFF_ID" /mnt/remote_tmp/public/readme.txt; HOFF_TOK=$(pub "$HOFF_ID")
 check "$(curl -sk -o /dev/null -w '%{http_code}' -u 3puser:fexdemo "$DMBASE/share-file/$HOFF_TOK?path=readme.txt")" 403 "HTTPS download disabled by default (https_auth_mode=off) -> 403"
+if [ "$SMOKE_APP_PASSWORDS" = "1" ]; then
 # (c) INDEPENDENCE: WebDAV=sssd (default), HTTPS=app_password+shared on the SAME share
 IND=$(mkshare --data-urlencode "name=Indep wdav-sssd https-apppw" --data-urlencode "https_auth_mode=app_password" --data-urlencode "https_pw_scope=shared")
 IND_ID=$(echo "$IND" | grep -oE '"id":[0-9]+' | head -1 | grep -oE '[0-9]+')
@@ -246,12 +270,16 @@ check "$(curl -sk -o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 1' -u 3p
 check "$(curl -sk -o /dev/null -w '%{http_code}' -u "3puser:$IND_PW" "$DMBASE/share-file/$IND_TOK?path=readme.txt")" 200 "independence: HTTPS uses the APP-PASSWORD -> 200"
 check "$(curl -sk -o /dev/null -w '%{http_code}' -u 3puser:fexdemo "$DMBASE/share-file/$IND_TOK?path=readme.txt")" 401 "independence: directory password does NOT work on the HTTPS app-password channel -> 401"
 check "$(curl -sk -o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 1' -u "3puser:$IND_PW" "$DMBASE/dav/$IND_TOK/")" 401 "independence: the HTTPS app-password does NOT work for WebDAV (sssd) -> 401"
+else
+  skip "5c-ter HTTPS app-password independence (FEX_APP_PASSWORDS_ENABLED off)"
+fi
 # Clean up the §5c-bis / §5c-ter feature-test shares so they don't pile up in the demo list.
 for sid in "$APS_ID" "$APR_ID" "$HS_ID" "$HOFF_ID" "$IND_ID"; do
   [ -n "$sid" ] && curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$sid/delete"
 done
 
 echo "== 5c-quater. HTTPS auth-profile matrix (shared, per-user, cross-channel, post-creation /auth)"
+if [ "$SMOKE_APP_PASSWORDS" = "1" ]; then
 CSRF3=$(awk '/fex_csrf/{print $7}' "$J3"); Q_IDS=()
 jid()   { echo "$1" | grep -oE '"id":[0-9]+' | head -1 | grep -oE '[0-9]+'; }          # id from create JSON
 jpw()   { local s="${1:-$(cat)}"; echo "$s" | grep -oE '"webdav_password":"[^"]+"' | sed 's/.*":"//;s/"//'; }  # secret from an arg OR piped stdin
@@ -299,7 +327,12 @@ check "$(curl -sk -o /dev/null -w '%{http_code}' -u 3puser:fexdemo "$DMBASE/shar
 # Clean up the profile-matrix shares so they don't clutter the demo list.
 for qid in "${Q_IDS[@]}"; do curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$qid/delete"; done
 
+else
+  skip "5c-quater HTTPS app-password matrix (FEX_APP_PASSWORDS_ENABLED off)"
+fi
+
 echo "== 5c-quater-bis. rotate shared secret + reset per-user password (the OLD secret stops working)"
+if [ "$SMOKE_APP_PASSWORDS" = "1" ]; then
 # Rotate a SHARED TransferHUB password (VCC-only): the old secret must stop working, the new one work.
 ROT=$(mkshare --data-urlencode "name=PW rotate shared" --data-urlencode "webdav_auth_mode=app_password" --data-urlencode "webdav_pw_scope=shared")
 ROT_ID=$(jid "$ROT"); ROT_PW1=$(jpw "$ROT"); ROT_TOK=$(setup "$ROT_ID")
@@ -318,6 +351,10 @@ RST_PW2=$(curl -sk -b "$J3" -X POST --data-urlencode "csrf_token=$CSRF3" "$EXTER
 check "$(curl -sk -o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 1' -u "3puser:$RST_PW2" "$DAVBASE/$RST_TOK/")" 207 "the reset per-user secret mounts -> 207"
 check "$(curl -sk -o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 1' -u "3puser:$RST_PW1" "$DAVBASE/$RST_TOK/")" 401 "the OLD per-user secret no longer mounts after reset -> 401"
 for id in "$ROT_ID" "$RST_ID"; do curl -sk -b "$JB" -o /dev/null --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/$id/delete"; done
+
+else
+  skip "5c-quater-bis app-password rotate/reset (FEX_APP_PASSWORDS_ENABLED off)"
+fi
 
 echo "== 5c-quinquies. gated uploads (R/W shares): quarantine -> AV scan -> approve -> promote"
 UPLD="$TMP/upl"; mkdir -p "$UPLD"
@@ -860,8 +897,8 @@ no '"event_type":"link.create"' "$MYA3" "self-audit isolation: 3P does NOT see t
 check "$(curl -sk -b "$J3" -o /dev/null -w '%{http_code}' "$EXTERNAL/api/activity")" 403 "3P still denied the FULL audit trail (/api/activity remains VCC-only)"
 
 echo "== 12. share change-request lifecycle (3P requests share changes -> VCC reviews -> resolve)"
-if curl -sk -b "$JB" "$INTERNAL/api/files" | grep -q '"share_requests_enabled":false'; then
-  ok "share change-requests are DISABLED via FEX_SHARE_REQUESTS_ENABLED — lifecycle section skipped"
+if [ "$SMOKE_SHARE_REQUESTS" != "1" ]; then
+  skip "share change-request lifecycle (FEX_SHARE_REQUESTS_ENABLED off)"
 else
 # A share the 3P (via grp-3pp-thales) is a recipient of.
 SR_NEW=$(curl -sk -b "$JB" --data-urlencode "name=SR lifecycle share" --data-urlencode "recipient_orgs=$OID_THALES" --data-urlencode "volume=/fz21" --data-urlencode "csrf_token=$CSRF" "$INTERNAL/action/share/new")
@@ -903,6 +940,6 @@ fi
 
 echo
 echo "================================"
-echo "  PASS: $PASS   FAIL: $FAIL"
+echo "  PASS: $PASS   FAIL: $FAIL   SKIP: $SKIP"
 echo "================================"
 [ "$FAIL" -eq 0 ]

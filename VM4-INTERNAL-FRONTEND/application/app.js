@@ -2480,7 +2480,7 @@ async function browseFolderModal(folderPath) {
 
             <div class="modal-header">
 
-                <h3 id="browse-modal-title">📂 ${folderPath.split('/').pop()}</h3>
+                <h3 id="browse-modal-title">📂 ${escHtml(folderPath.split('/').pop())}</h3>
 
                 <button class="modal-close">&times;</button>
 
@@ -2558,7 +2558,7 @@ async function browseFolderModal(folderPath) {
 
             const crumbs = rel ? rel.split('/') : [];
 
-            let bcHtml = `<span class="crumb" data-path="${rootPath || currentPath}" style="cursor:pointer;color:var(--accent)">🏠 Root</span>`;
+            let bcHtml = `<span class="crumb" data-path="${escHtml(rootPath || currentPath)}" style="cursor:pointer;color:var(--accent)">🏠 Root</span>`;
 
             let acc = rootPath || currentPath;
 
@@ -2566,7 +2566,7 @@ async function browseFolderModal(folderPath) {
 
                 acc += '/' + c;
 
-                bcHtml += ` / <span class="crumb" data-path="${acc}" style="cursor:pointer;color:var(--accent)">${c}</span>`;
+                bcHtml += ` / <span class="crumb" data-path="${escHtml(acc)}" style="cursor:pointer;color:var(--accent)">${escHtml(c)}</span>`;
 
             });
 
@@ -2638,7 +2638,7 @@ async function browseFolderModal(folderPath) {
 
                             return `<tr style="border-bottom:1px solid var(--border)">
 
-                                <td style="padding:10px 16px">${icon} ${f.filename || f.name}</td>
+                                <td style="padding:10px 16px">${icon} ${escHtml(f.filename || f.name)}</td>
 
                                 <td style="padding:10px 16px;color:var(--muted)">${isDir ? 'Folder' : 'File'}</td>
 
@@ -2843,11 +2843,11 @@ async function loadDashboard() {
 
             return `
 
-            <div class="dataset-card" data-path="${f.file_path}" data-type="${f.type || 'file'}">
+            <div class="dataset-card" data-path="${escHtml(f.file_path)}" data-type="${f.type || 'file'}">
 
-                <h4>${icon} ${name}</h4>
+                <h4>${icon} ${escHtml(name)}</h4>
 
-                <div class="meta">${badge} <span style="font-family:monospace;font-size:11px;margin-left:6px">${f.file_path}</span></div>
+                <div class="meta">${badge} <span style="font-family:monospace;font-size:11px;margin-left:6px">${escHtml(f.file_path)}</span></div>
 
                 <div class="size">${size}</div>
 
@@ -3320,7 +3320,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 In File Explorer → Map Network Drive → enter:<br>
 
-                <code style="color:var(--accent)">${url}</code>
+                <code style="color:var(--accent)">${escHtml(url)}</code>
 
             </div>` : '';
 
@@ -3348,7 +3348,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                     <div class="link-display">
 
-                        <input type="text" value="${url}" readonly id="modal-link-input">
+                        <input type="text" value="${escHtml(url)}" readonly id="modal-link-input">
 
                         <button class="btn btn-primary" id="modal-copy-btn">Copy</button>
 
@@ -3360,7 +3360,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 <div class="modal-footer" style="display:flex;gap:1rem;justify-content:center;">
 
-                    <a href="${url}" target="_blank" class="btn btn-success" style="text-decoration:none;display:inline-block;flex:1;">${label}</a>
+                    <a href="${escHtml(url)}" target="_blank" class="btn btn-success" style="text-decoration:none;display:inline-block;flex:1;">${label}</a>
 
                     <button class="btn btn-secondary modal-close-btn" style="flex:1;">Close</button>
 
@@ -3612,7 +3612,7 @@ function downloadWarnModal({ name, sizeInfo, isFolder, url, fname }) {
     modal.className = 'modal-overlay'; modal.id = 'dl-warn-modal';
     modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999';
     modal.innerHTML = `<div class="card" style="max-width:480px;width:90%;padding:24px">
-        <h3 style="margin-top:0">${huge ? '🛑' : '⚠️'} Download “${name}”?</h3>
+        <h3 style="margin-top:0">${huge ? '🛑' : '⚠️'} Download “${escHtml(name)}”?</h3>
         <p style="font-size:13px;color:var(--muted)">This ${isFolder ? 'folder archives to a single <code>.tar.gz</code> and is' : 'file is'} ${sizeText}.${huge ? ' <strong style="color:var(--danger)">That is very large</strong> — it may take a long time, saturate the network, and fill your disk.' : ' The download may take a while.'}</p>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px">
             <button class="btn btn-sm btn-secondary" id="dlw-cancel">Cancel</button>
@@ -3629,7 +3629,7 @@ async function warnFolderDownload(path, name) {
     const measuring = document.createElement('div');
     measuring.className = 'modal-overlay'; measuring.id = 'dl-warn-modal';
     measuring.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999';
-    measuring.innerHTML = `<div class="card" style="max-width:420px;width:90%;padding:28px;text-align:center"><div class="loader"></div><p style="color:var(--muted);font-size:13px;margin:12px 0 0">Measuring “${name}”…</p></div>`;
+    measuring.innerHTML = `<div class="card" style="max-width:420px;width:90%;padding:28px;text-align:center"><div class="loader"></div><p style="color:var(--muted);font-size:13px;margin:12px 0 0">Measuring “${escHtml(name)}”…</p></div>`;
     document.body.appendChild(measuring);
     let sizeInfo = null;
     try { const r = await fetch('/action/folder-size?path=' + encodeURIComponent(path)); if (r.ok) sizeInfo = await r.json(); } catch (e) {}
