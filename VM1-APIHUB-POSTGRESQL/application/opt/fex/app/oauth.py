@@ -205,7 +205,7 @@ async def oauth_login_start(request: Request):
         # authlib's default relies on starlette SessionMiddleware to stash
         # state/nonce; we also set our own short-lived cookie as a backstop.
         redirect_resp.set_cookie(
-            _OAUTH_STATE_COOKIE, state, httponly=True, samesite="lax", max_age=600
+            _OAUTH_STATE_COOKIE, state, httponly=True, secure=True, samesite="lax", max_age=600
         )
         return redirect_resp
     except Exception as e:
@@ -290,6 +290,8 @@ async def oauth_login_callback(request: Request):
     csrf_val = create_csrf_token()
     resp = RedirectResponse(url="/index.html", status_code=303)
     resp.delete_cookie(_OAUTH_STATE_COOKIE)
-    resp.set_cookie(SESSION_COOKIE, cookie_val, httponly=True, samesite="lax", max_age=SESSION_MAX_AGE)
-    resp.set_cookie(CSRF_COOKIE, csrf_val, httponly=False, samesite="lax", max_age=SESSION_MAX_AGE)
+    # secure=True → cookies are never transmitted over cleartext HTTP (defeats SSL-strip capture). The
+    # CSRF cookie stays httponly=False by design (the SPA reads it to echo the double-submit token).
+    resp.set_cookie(SESSION_COOKIE, cookie_val, httponly=True, secure=True, samesite="lax", max_age=SESSION_MAX_AGE)
+    resp.set_cookie(CSRF_COOKIE, csrf_val, httponly=False, secure=True, samesite="lax", max_age=SESSION_MAX_AGE)
     return resp

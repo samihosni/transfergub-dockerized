@@ -3448,11 +3448,11 @@ function fxRender(data) {
     let html = `<span class="fx-crumb" data-vol="" data-rel="">🗄️ Volumes</span>`;
     if (fxVol) {
         const volLabel = fxVol.startsWith('nfs:') ? (fxVol.slice(4).replace(/^\//,'') || fxVol) : fxVol;
-        html += ` <span class="fx-sep">/</span> <span class="fx-crumb" data-vol="${fxVol}" data-rel="">${volLabel}</span>`;
+        html += ` <span class="fx-sep">/</span> <span class="fx-crumb" data-vol="${escHtml(fxVol)}" data-rel="">${escHtml(volLabel)}</span>`;
         let acc = '';
         (fxRel ? fxRel.split('/') : []).forEach(c => {
             acc = acc ? acc + '/' + c : c;
-            html += ` <span class="fx-sep">/</span> <span class="fx-crumb" data-vol="${fxVol}" data-rel="${acc}">${c}</span>`;
+            html += ` <span class="fx-sep">/</span> <span class="fx-crumb" data-vol="${escHtml(fxVol)}" data-rel="${escHtml(acc)}">${escHtml(c)}</span>`;
         });
     }
     bc.innerHTML = html;
@@ -3499,15 +3499,15 @@ function fxRender(data) {
             const tag = isNfs ? `<span class="fx-tag">${pending ? 'pending scan' : 'NetApp NFS'}</span>` : `<span class="fx-tag">${STARFISH_ICON}Lustre</span>`;
             return `<tr class="fx-row ${pending ? 'is-locked' : 'is-dir'}" data-i="${i}">
                 <td></td>
-                <td><span class="fx-name"><span class="fx-icon">${icon}</span>${f.name}${tag}</span></td>
+                <td><span class="fx-name"><span class="fx-icon">${icon}</span>${escHtml(f.name)}${tag}</span></td>
                 <td class="fx-muted">${isNfs ? 'NetApp NFS volume' : 'Lustre volume'}</td>
-                <td class="fx-muted">—</td><td class="fx-muted fx-mono">${f.file_path}</td><td></td></tr>`;
+                <td class="fx-muted">—</td><td class="fx-muted fx-mono">${escHtml(f.file_path)}</td><td></td></tr>`;
         }
         const isDir = f.type === 'directory';
         const dl = isDir
-            ? `<button class="btn btn-sm fx-dl fx-dl-folder" data-path="${f.file_path}" data-name="${f.name}">⬇ Download</button>`
+            ? `<button class="btn btn-sm fx-dl fx-dl-folder" data-path="${escHtml(f.file_path)}" data-name="${escHtml(f.name)}">⬇ Download</button>`
             : (f.size != null && f.size > FX_FILE_WARN_BYTES)
-                ? `<button class="btn btn-sm fx-dl fx-dl-bigfile" data-path="${f.file_path}" data-name="${f.name}" data-size="${f.size}">⬇ Download</button>`
+                ? `<button class="btn btn-sm fx-dl fx-dl-bigfile" data-path="${escHtml(f.file_path)}" data-name="${escHtml(f.name)}" data-size="${f.size}">⬇ Download</button>`
                 : `<a class="btn btn-sm fx-dl" href="/action/download?path=${encodeURIComponent(f.file_path)}" download>⬇ Download</a>`;
         const checked = fxSel.has(f.file_path) ? ' checked' : '';
         // The kernel's own read verdict for this user: an unreadable entry can't be downloaded or
@@ -3515,7 +3515,7 @@ function fxRender(data) {
         const noRead = f.readable === false && !isDir;
         return `<tr class="fx-row ${isDir ? 'is-dir' : ''}${noRead ? ' fx-noread' : ''}" data-i="${i}">
             <td><input type="checkbox" class="fx-sel" data-i="${i}"${checked}${noRead ? ' disabled' : ''}></td>
-            <td><span class="fx-name">${_fileIcon(isDir)}<span>${f.name}${noRead ? '<span class="fx-noread-badge">no read</span>' : ''}</span></span></td>
+            <td><span class="fx-name">${_fileIcon(isDir)}<span>${escHtml(f.name)}${noRead ? '<span class="fx-noread-badge">no read</span>' : ''}</span></span></td>
             <td class="fx-muted">${isDir ? 'Folder' : 'File'}</td>
             <td class="fx-muted">${isDir ? '—' : fxFmtSize(f.size)}</td>
             <td class="fx-muted">${fxFmtDate(f.mtime)}</td>

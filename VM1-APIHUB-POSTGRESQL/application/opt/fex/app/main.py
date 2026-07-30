@@ -129,7 +129,9 @@ app = FastAPI(title="FEX API Hub", docs_url=None, redoc_url=None)
 
 
 
-app.add_middleware(SessionMiddleware, secret_key=SESSION_MIDDLEWARE_SECRET)
+# https_only=True → the session cookie carries the Secure attribute (never sent over cleartext HTTP).
+# The portals are HTTPS-only behind the frontend/datamover TLS edges (Finding 4a).
+app.add_middleware(SessionMiddleware, secret_key=SESSION_MIDDLEWARE_SECRET, https_only=True)
 
 
 
@@ -454,6 +456,9 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 
 
+    # Keep the traceback in the server log ONLY — never serialize it (or str(exc)) into the response
+    # body, which would leak absolute paths / module layout / library versions to any caller, including
+    # on pre-auth routes (Finding 3).
     log.error("unhandled_exception", error=str(exc), traceback=traceback.format_exc())
 
 
@@ -466,7 +471,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 
 
-        content={"error": "Internal Server Error", "detail": str(exc), "traceback": traceback.format_exc()}
+        content={"error": "Internal Server Error"}
 
 
 

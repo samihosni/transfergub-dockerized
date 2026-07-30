@@ -187,31 +187,8 @@ SESSION_MIDDLEWARE_SECRET = _require_env("SESSION_MIDDLEWARE_SECRET")
 
 
 
-# Local fallback users — used when LDAP is unavailable or returns no match.
-
-# Generate a hash with:
-
-#   python3 -c "import hashlib,secrets,sys; s=secrets.token_hex(16); h=hashlib.pbkdf2_hmac('sha256',sys.argv[1].encode(),s.encode(),260000).hex(); print(f'sha256${s}${h}')" 'yourpassword'
-
-LOCAL_USERS: dict[str, dict] = {
-
-    "localuser": {
-
-        "password_hash": "sha256$f7c0be89d765070ebba6edf838c74632$b48546b137992d28006eac6e8bdf98b3fd6c96df30ffa170b43491e63510797f",
-
-        "email": "localuser@example.com",
-
-        "display_name": "Local User",
-
-        "roles": ["3P_USER"],
-
-        "uid": 0,
-
-        "gid": 0,
-
-    },
-
-}
+# (Removed: the dead LOCAL_USERS fallback that shipped a known credential mapping to uid/gid 0. Auth is
+# OAuth2-only; there was no code path consuming it. Finding 17.)
 
 
 

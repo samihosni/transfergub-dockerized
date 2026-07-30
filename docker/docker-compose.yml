@@ -366,7 +366,9 @@ services:
   #    verdict before the file can be approved into a share. On the isolated internal
   #    network only. First boot downloads the virus DB (slow); it's cached in clamdb. ──
   clamav:
-    image: clamav/clamav:latest
+    # Pinned (was :latest) so a rebuild can't silently swap the AV engine that gates the upload
+    # pipeline (Finding 18). The virus DB still updates at runtime via freshclam into the clamdb volume.
+    image: clamav/clamav:1.5.3
     restart: unless-stopped
     environment:
       CLAMAV_NO_MILTERD: "true"
