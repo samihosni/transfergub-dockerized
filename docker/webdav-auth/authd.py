@@ -95,6 +95,24 @@ def _verify_apppw(token, username, password, channel="webdav"):
         return False
 
 
+def _peek_mode(token, username, channel="webdav"):
+    """Ask apihub for ONLY the channel's auth mode for `token` (stage=mode: no recipiency, no audit), so
+    we can authenticate the credential BEFORE authorizing (Finding 2). Returns (status, mode|None)."""
+    req = urllib.request.Request(
+        f"{APIHUB_URL}/internal/verify-share-webdav"
+        f"?token={urllib.parse.quote(token)}&channel={urllib.parse.quote(channel)}&stage=mode",
+        headers={"X-Webdav-User": username, "X-Webdav-Groups": ""},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10, context=_apihub_ctx) as r:
+            return r.status, (r.headers.get("X-Share-Auth-Mode") or "sssd").lower()
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except Exception:
+        return 502, None
+
+
 def _token_from_uri(uri):
     # /dav/<token>/...  |  /share-archive/<token>  |  /share-file/<token>  |  /share-upload/<token>/...
     parts = (uri or "").lstrip("/").split("/", 2)
@@ -144,38 +162,47 @@ class Handler(BaseHTTPRequestHandler):
         if channel not in ("webdav", "https"):
             channel = "webdav"
 
-        # 2) Authorize FIRST (apihub owns share/recipient truth) — this also tells
-        #    us the channel's auth mode, i.e. HOW to check the credential. Identity is
-        #    always the directory user, so the lister still serves setuid AS them.
+        # 2) Resolve the token + the caller's directory identity (groups via NSS/SSSD — the SAME source
+        #    the setuid lister uses). An absent token / unknown user look identical to the client (401).
         token = _token_from_uri(self.headers.get("X-Original-URI", self.path))
         if not token:
-            self._deny(403); return
+            self._deny(401, challenge=True); return
         try:
             groups = _groups_for(user)
         except KeyError:
             self._deny(401, challenge=True); return
 
-        status, hdrs = _verify_recipient(token, user, groups, channel)
-        if status == 404:
+        # 3) Peek the channel's auth mode (NO recipiency check, NO audit) so we can AUTHENTICATE FIRST.
+        #    This closes the pre-auth enumeration / forged-audit hole (Finding 2): recipiency and the
+        #    share.authorize audit now happen only after the credential authenticates (step 5). A
+        #    disabled channel is share config (not a per-user secret) and may still surface as 403.
+        pstatus, mode = _peek_mode(token, user, channel)
+        if pstatus == 404:
             self._deny(404); return
-        if status != 200:
-            self._deny(403); return          # 401/403/5xx -> not authorized (or channel off)
+        if pstatus != 200 or not mode or mode == "off":
+            self._deny(403); return
 
-        # 3) Authenticate the presented password per the channel's mode:
-        #    'sssd'         -> the directory password, verified via PAM/pam_sss (we
-        #                      never see a stored secret; SSSD binds to the directory).
-        #    'app_password' -> a secret we issued, verified by apihub against its hash
-        #                      (the directory/AD is never touched).
-        mode = (hdrs.get("X-Share-Auth-Mode") or "sssd").lower()
+        # 4) Authenticate the presented password per the mode:
+        #    'sssd'         -> the directory password, verified via PAM/pam_sss (we never see a stored
+        #                      secret; SSSD binds to the directory).
+        #    'app_password' -> a secret we issued, verified by apihub against its hash (AD is untouched).
         if mode == "app_password":
             authed = _verify_apppw(token, user, pw, channel)
         else:
             authed = pam_auth.authenticate(user, pw, PAM_SERVICE)
         if not authed:
-            # Wrong password / unknown user / locked — don't distinguish to the client.
+            # Wrong password / locked — don't distinguish to the client.
             self._deny(401, challenge=True); return
 
-        # 4) Success: relay the setuid-lister coordinates for nginx to forward.
+        # 5) Authorize (recipiency) + audit — ONLY now, post-authentication. A non-recipient's 403 is
+        #    thus reachable only WITH valid credentials, and the audit row is written only on a real auth.
+        status, hdrs = _verify_recipient(token, user, groups, channel)
+        if status == 404:
+            self._deny(404); return
+        if status != 200:
+            self._deny(403); return          # not a recipient (or channel toggled off mid-flight)
+
+        # 6) Success: relay the setuid-lister coordinates for nginx to forward.
         self._ok({
             "X-User":          hdrs.get("X-User", user.split("@")[0]),
             "X-File-Path":     hdrs.get("X-File-Path", ""),

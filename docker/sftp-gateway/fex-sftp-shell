@@ -12,14 +12,32 @@ if [ "${1:-}" != "-c" ] || [ -z "${2:-}" ]; then
 fi
 
 cmd="$2"
+
+# Reject any shell metacharacter FIRST (Finding 5). The previous version ran `sh -c "$cmd"`, so a
+# metacharacter after an allowed prefix (e.g. `rsync --server --sender x ; sh -i`) was interpreted by
+# the shell and defeated the download-only restriction entirely. We fail closed on anything that could
+# chain / substitute / redirect / quote / spawn a subshell, then exec the binary directly with NO shell.
+case "$cmd" in
+    *';'* | *'|'* | *'&'* | *'$'* | *'`'* | *'<'* | *'>'* | *'('* | *')'* | *'{'* | *'}'* | *'!'* | *'\'* | *'"'* | *"'"* )
+        echo "Command contains disallowed characters." >&2; exit 1 ;;
+esac
+# A literal newline can slip past the glob patterns above in some shells — reject it explicitly.
+case "$cmd" in
+    *"
+"*) echo "Command contains disallowed characters." >&2; exit 1 ;;
+esac
+
+# No shell metacharacters remain. `set -f` disables pathname globbing so `exec $cmd` only does field
+# splitting into an argv (no /bin/sh, no re-parsing) — an injection has nothing left to interpret.
+set -f
 case "$cmd" in
     "rsync --server --sender "*)
-        exec /bin/sh -c "$cmd" ;;                      # rsync PULL; chroot + read-only mounts confine it
+        exec $cmd ;;                                   # rsync PULL; chroot + read-only mounts confine it
     "scp "*)
         case " $cmd " in
             *" -t "*) echo "scp upload is not permitted (download-only)." >&2; exit 1 ;;
         esac
-        exec /bin/sh -c "$cmd" ;;                       # scp SOURCE (download)
+        exec $cmd ;;                                    # scp SOURCE (download)
     *)
         echo "Only SFTP, SCP and rsync downloads are permitted on this service." >&2
         exit 1 ;;

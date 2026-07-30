@@ -181,10 +181,19 @@ async def verify_link(request: Request, token: str):
 # WebDAV authorization (called by the SSSD webdav-auth sidecar)
 # ---------------------------------------------------------------------------
 @router.get("/internal/verify-share-webdav")
-async def verify_share_webdav(request: Request, token: str, channel: str = "webdav"):
-    """Authorize a WebDAV mount. The webdav-auth sidecar calls this AFTER it has
-    already authenticated the HTTP Basic credentials against the directory (PAM
-    -> pam_sss -> SSSD). Our job is authorization only: is this directory user —
+async def verify_share_webdav(request: Request, token: str, channel: str = "webdav", stage: str = "authz"):
+    """Two-stage door for a WebDAV/HTTPS mount, so the sidecar can AUTHENTICATE BEFORE it authorizes
+    (Finding 2 — previously recipiency + the share.authorize audit ran before any password check, which
+    let an unauthenticated probe enumerate directory users/recipiency and forge audit rows):
+      stage='mode'  -> return ONLY the channel's auth mode for `token` (no recipiency check, NO audit),
+                       so the sidecar knows whether to verify the directory password (PAM) or an
+                       app-password. Reachable pre-auth, but reveals only share config, never recipiency.
+      stage='authz' -> the full recipiency check + audit + lister coordinates, called by the sidecar
+                       ONLY after the credential authenticated. So the non-recipient 403 is now reachable
+                       only WITH valid credentials (the caller authenticated as themselves), and the
+                       share.authorize record is written only post-authentication.
+
+    The webdav-auth sidecar calls this. Our job is authorization only: is this directory user —
     or one of their directory groups — a recipient of the link behind `token`?
 
     Identity is trusted from the sidecar over the isolated internal network
@@ -228,17 +237,10 @@ async def verify_share_webdav(request: Request, token: str, channel: str = "webd
                 await conn.execute("UPDATE links SET status='expired' WHERE dm_token=$1", token)
                 raise HTTPException(status_code=404, detail="Link expired")
 
-            # Recipient set: named users + a legacy single recipient, plus groups.
-            r_users = {u.lower() for u in (row["recipient_users"] or [])}
-            if row["recipient"]:
-                r_users.add(row["recipient"].split("@", 1)[0].lower())
-            r_groups = set(row["recipient_groups"] or [])
-            if uname not in r_users and not (groups & r_groups):
-                raise HTTPException(status_code=403, detail="Not a recipient")
-
-            # Pick the auth mode for the requested channel. Bearer (single-file)
-            # links are always directory-password. A share carries a mode per
-            # channel; direct HTTPS defaults to 'off' (portal-only) until enabled.
+            # Pick the auth mode for the requested channel FIRST — the sidecar peeks this (stage='mode')
+            # to learn HOW to authenticate. Bearer (single-file) links are always directory-password. A
+            # share carries a mode per channel; direct HTTPS defaults to 'off' (portal-only) until enabled.
+            # channel-off is share config (not a per-user secret), so it may 403 even at the mode stage.
             channel = channel if channel in ("webdav", "https") else "webdav"
             if row["share_id"] is None:
                 mode = "sssd"
@@ -252,6 +254,22 @@ async def verify_share_webdav(request: Request, token: str, channel: str = "webd
                 if mode == "off":
                     raise HTTPException(status_code=403,
                                         detail="WebDAV is disabled for this share")
+
+            # stage='mode': the sidecar only needs the mode to pick pam vs app-password. No recipiency
+            # check and NO audit here — those wait until the credential has actually authenticated.
+            if stage == "mode":
+                return Response(content="OK", status_code=200,
+                                headers={"X-Share-Auth-Mode": mode})
+
+            # stage='authz' (only after the sidecar authenticated the credential): recipiency + audit.
+            # Recipient set: named users + a legacy single recipient, plus groups.
+            r_users = {u.lower() for u in (row["recipient_users"] or [])}
+            if row["recipient"]:
+                r_users.add(row["recipient"].split("@", 1)[0].lower())
+            r_groups = set(row["recipient_groups"] or [])
+            if uname not in r_users and not (groups & r_groups):
+                raise HTTPException(status_code=403, detail="Not a recipient")
+
             # A share serves its dir; a bearer link serves its file_path.
             served = row["share_dir"] if row["share_id"] is not None else row["file_path"]
             await audit.record(

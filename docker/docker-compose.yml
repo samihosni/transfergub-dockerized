@@ -261,7 +261,7 @@ services:
     volumes:
       - ./certs/out/frontend-internal:/etc/nginx/ssl:ro
     ports:
-      - "${FEX_INTERNAL_PORT:-9443}:8443"
+      - "127.0.0.1:${FEX_INTERNAL_PORT:-9443}:8443"   # loopback-only in dev, like the rest of the stack (Finding 16)
     networks: [fexnet]
     depends_on:
       apihub-nginx:
@@ -283,7 +283,7 @@ services:
     volumes:
       - ./certs/out/frontend-external:/etc/nginx/ssl:ro
     ports:
-      - "${FEX_EXTERNAL_PORT:-9444}:8443"
+      - "127.0.0.1:${FEX_EXTERNAL_PORT:-9444}:8443"   # loopback-only in dev, like the rest of the stack (Finding 16)
     networks: [fexnet]
     depends_on:
       apihub-nginx:
