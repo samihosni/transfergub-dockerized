@@ -173,6 +173,58 @@ def _readn(fd, n):
     return buf
 
 
+def _write_stream_as_user(uid, gid, gids, path, src, length):
+    """Like _write_as_user but STREAMS `length` bytes read from `src` (the request rfile) into `path`
+    as the user, so the whole body is never held in memory (Finding 1). Two pipes: the parent feeds
+    data → the setuid child, the child returns its JSON result → the parent."""
+    dr, dw = os.pipe()          # data:   parent -> child
+    rr, rw = os.pipe()          # result: child  -> parent
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(dw); os.close(rr)
+            os.setgroups(gids[:]); os.setgid(gid); os.setuid(uid)
+            if os.getuid() != uid:
+                os.write(rw, b'{"error":"privdrop failed"}'); os._exit(0)
+            written = 0
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "wb") as f:
+                while True:
+                    chunk = os.read(dr, 65536)
+                    if not chunk:
+                        break
+                    f.write(chunk); written += len(chunk)
+            os.write(rw, json.dumps({"ok": written}).encode())
+        except PermissionError:
+            try: os.write(rw, b'{"error":"permission denied"}')
+            except Exception: pass
+        except (IsADirectoryError, FileNotFoundError, NotADirectoryError):
+            try: os.write(rw, b'{"error":"bad target"}')
+            except Exception: pass
+        except Exception as ex:            # noqa: BLE001
+            try: os.write(rw, json.dumps({"error": "write failed: %s" % ex}).encode())
+            except Exception: pass
+        os._exit(0)
+    os.close(dr); os.close(rw)
+    remaining = int(length or 0)
+    try:
+        while remaining > 0:
+            chunk = src.read(min(65536, remaining))
+            if not chunk:
+                break
+            os.write(dw, chunk); remaining -= len(chunk)
+    except (BrokenPipeError, OSError):     # child rejected the write (e.g. permission) and exited
+        pass
+    finally:
+        os.close(dw)                       # EOF → child finishes
+    buf = _readn(rr, 65536)
+    os.close(rr); os.waitpid(pid, 0)
+    try:
+        return json.loads(buf or b'{"error":"no response"}')
+    except Exception:
+        return {"error": "no response"}
+
+
 def _write_as_user(uid, gid, gids, path, data):
     """Fork; the child drops to (uid, gid, gids) and writes `data` to `path` (O_CREAT|O_TRUNC).
     The kernel enforces write access — a dir the user can't write yields PermissionError, and the
@@ -1110,8 +1162,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         _username, rp, uid, gid, gids = authz
         n = int(self.headers.get("Content-Length", 0) or 0)
-        data = self.rfile.read(n) if n else b""
-        res = _write_as_user(uid, gid, gids, rp, data)
+        res = _write_stream_as_user(uid, gid, gids, rp, self.rfile, n)   # stream, never buffer (Finding 1)
         if "ok" in res:
             return self._json(200, res)
         return self._json(403 if res.get("error") == "permission denied" else 400, res)
@@ -1601,8 +1652,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         uid, gid, gids, real, share_root, sub = authz
         n = int(self.headers.get('Content-Length', 0) or 0)
-        data = self.rfile.read(n) if n else b""
-        res = _write_as_user(uid, gid, gids, real, data)
+        res = _write_stream_as_user(uid, gid, gids, real, self.rfile, n)   # stream, never buffer (Finding 1)
         if "ok" in res:
             self.send_response(201)
             self._dav_headers()

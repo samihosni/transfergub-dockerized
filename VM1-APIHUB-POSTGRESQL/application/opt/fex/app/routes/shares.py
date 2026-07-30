@@ -623,7 +623,9 @@ async def internal_upload(request: Request):
     """WebDAV-PUT and CLI channels funnel here from the datamover AFTER the sidecar has authenticated
     the mount/CLI credential and verified recipiency. Secret-gated + X-User trusted from that gate.
     Token + destination come from the original URI (/dav/<token>/<dest> or /share-upload/<token>/<dest>)."""
-    if not hmac.compare_digest(request.headers.get("X-Broker-Secret", ""), BROKER_SECRET or ""):
+    # Fail CLOSED if the secret is unset — compare_digest("", "") is True, so an empty header would
+    # otherwise authorize this X-User-trusting endpoint (Finding 4).
+    if not BROKER_SECRET or not hmac.compare_digest(request.headers.get("X-Broker-Secret", ""), BROKER_SECRET):
         raise HTTPException(status_code=403, detail="forbidden")
     uname = (request.headers.get("X-User", "").split("@", 1)[0] or "").strip().lower()
     uri   = (request.headers.get("X-Original-URI", "") or "").split("?", 1)[0]

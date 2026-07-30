@@ -203,25 +203,9 @@ services:
       retries: 5
       start_period: 10s
 
-  # ── datamover: nginx front + the two daemons on the isolated network ─────
-  upload-server:
-    build:
-      context: ..
-      dockerfile: docker/upload-server/Dockerfile
-    restart: unless-stopped
-    volumes:
-      - lustre:/mnt/remote_tmp
-    networks: [fexinternal]
-    depends_on:
-      lustre-seed:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD-SHELL", "python -c \"import socket; socket.create_connection(('127.0.0.1',9000), timeout=3)\""]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
+  # ── datamover: nginx edge in front of the setuid storage-broker + webdav-auth ──
+  # (the former root-writing upload-server was retired — /ul/ uploads now stream through apihub to the
+  #  setuid broker write, so they land owned by the user, not root.)
   datamover-nginx:
     build:
       context: ..
@@ -238,8 +222,6 @@ services:
       fexinternal:
     depends_on:
       apihub-nginx:
-        condition: service_healthy
-      upload-server:
         condition: service_healthy
       storage-broker:
         condition: service_healthy

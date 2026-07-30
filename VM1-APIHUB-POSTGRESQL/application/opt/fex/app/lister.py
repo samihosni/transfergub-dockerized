@@ -87,14 +87,17 @@ async def nfs_list(username: str, path: str):
         return [], f"http {r.status_code}"
 
 
-async def nfs_write(username: str, path: str, data: bytes):
-    """Write a file AS the user (kernel enforces write ACL). Returns (ok, error)."""
+async def nfs_write(username: str, path: str, stream, size: int):
+    """Write a file AS the user (kernel enforces write ACL), STREAMING the body so it is never buffered
+    whole in memory (Finding 1). `stream` is an async iterator of chunks; `size` is forwarded as the
+    Content-Length. Returns (ok, error)."""
     if not NFS_ENABLED:
         return False, "listing not configured"
     try:
-        async with httpx.AsyncClient(timeout=60.0) as c:
+        async with httpx.AsyncClient(timeout=600.0) as c:
             r = await c.request("PUT", STORAGE_BROKER_URL + "/write", params={"path": path},
-                                content=data, headers=_headers(username))
+                                content=stream,
+                                headers={**_headers(username), "Content-Length": str(int(size))})
     except Exception as e:
         log.warning("lister_unreachable", error=str(e))
         return False, "lister unreachable"

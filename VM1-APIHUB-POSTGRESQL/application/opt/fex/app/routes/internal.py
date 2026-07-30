@@ -369,7 +369,10 @@ async def sftp_map(request: Request):
     usernames (the same NSS resolution the setuid serve uses) and emit {username: [{name, slug,
     share_dir}]}. Broker-secret gated (the reconciler is a node-local service, not internet-facing);
     the endpoint is also only reachable on the internal network via apihub-nginx."""
-    if not hmac.compare_digest(request.headers.get("X-Broker-Secret", ""), BROKER_SECRET or ""):
+    # Fail CLOSED if the secret is unset — otherwise compare_digest("", "") is True and an empty header
+    # would authorize (Finding 4). The broker enforces the same guard; the deploy also refuses to start
+    # with an empty secret (compose ${...:?}), so this is defense-in-depth.
+    if not BROKER_SECRET or not hmac.compare_digest(request.headers.get("X-Broker-Secret", ""), BROKER_SECRET):
         raise HTTPException(status_code=403, detail="forbidden")
     rows = await db.pg_pool.fetch(
         """SELECT n.id, n.slug, n.name, n.share_dir, n.recipient_users, n.recipient_groups

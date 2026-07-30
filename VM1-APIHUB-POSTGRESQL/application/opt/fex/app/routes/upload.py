@@ -1,5 +1,7 @@
 import os
 
+import hmac
+
 import secrets
 
 from datetime import timedelta
@@ -16,7 +18,9 @@ from app import db
 
 from app import audit
 
-from app.config import DATAMOVER_BASE, LUSTRE_BASE
+from app.config import DATAMOVER_BASE, LUSTRE_BASE, BROKER_SECRET, MAX_UPLOAD_BYTES
+
+from app.lister import nfs_write
 
 from app.logging_conf import log
 
@@ -185,11 +189,15 @@ async def verify_upload(request: Request):
 
 
 
-                    "X-Upload-Path": upload_path,
+                    "X-Upload-Path":   upload_path,
 
 
 
-                    "X-User-Id":     row["user_id"],
+                    "X-User-Id":       row["user_id"],
+
+
+
+                    "X-Broker-Secret": BROKER_SECRET,
 
 
 
@@ -398,3 +406,32 @@ async def init_upload(
 
 
     })
+
+
+# ---------------------------------------------------------------------------
+# Upload - receive (the /ul/ body, rerouted from the retired root-writing upload-server)
+# ---------------------------------------------------------------------------
+@router.api_route("/internal/upload-lustre", methods=["POST", "PUT"])
+async def upload_lustre(request: Request):
+    """Receive the /ul/ upload body and write it through the SETUID broker so it lands AS the user
+    (kernel ACL enforces), replacing the old upload-server that wrote as root (Finding: bonus). Secret-
+    gated; X-User-Id + X-Upload-Path are trusted from the datamover's auth_request (verify-upload),
+    exactly like /internal/upload. The body is STREAMED to the broker — never buffered whole."""
+    if not BROKER_SECRET or not hmac.compare_digest(request.headers.get("X-Broker-Secret", ""), BROKER_SECRET):
+        raise HTTPException(status_code=403, detail="forbidden")
+    uname = (request.headers.get("X-User-Id", "").split("@", 1)[0] or "").strip().lower()
+    path  = request.headers.get("X-Upload-Path", "")
+    if not uname or not path:
+        raise HTTPException(status_code=400, detail="missing user or path")
+    size = int(request.headers.get("content-length") or 0)
+    if size <= 0:
+        raise HTTPException(status_code=400, detail="empty body")
+    if MAX_UPLOAD_BYTES and size > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"Upload exceeds the {MAX_UPLOAD_BYTES}-byte limit")
+    ok, err = await nfs_write(uname, path, request.stream(), size)
+    if not ok:
+        raise HTTPException(status_code=(403 if err == "permission denied" else 502),
+                            detail=f"Upload failed: {err}")
+    await audit.record("file.upload", category=audit.TRANSFER, actor=uname, actor_roles=[], source="ul",
+                       ip=audit.client_ip(request), target=path, target_type="file", detail={"bytes": size})
+    return JSONResponse({"status": "success", "bytes": size})

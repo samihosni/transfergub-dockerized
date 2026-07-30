@@ -26,7 +26,7 @@ from app import db
 from app.auth.session import require_session, require_role, verify_csrf
 from app.config import (
     NFS_MOUNTS, NFS_HOME_MOUNT, NFS_ENABLED, STORAGE_BROKER_URL, BROKER_SECRET,
-    SHARE_REQUESTS_ENABLED, APP_PASSWORDS_ENABLED, INCOMING_QUOTA_DEFAULT_BYTES,
+    SHARE_REQUESTS_ENABLED, APP_PASSWORDS_ENABLED, INCOMING_QUOTA_DEFAULT_BYTES, MAX_UPLOAD_BYTES,
 )
 import app.catalog as catalog
 from app.lister import (
@@ -520,13 +520,26 @@ async def upload_nfs(
     base = os.path.normpath(dir_path.rstrip("/"))
     if not _nfs_under_mounts(base):
         raise HTTPException(status_code=403, detail="Target is outside the NFS mounts")
-    data = await file.read()
-    ok, err = await nfs_write(_uname(user), f"{base}/{safe}", data)
+    # Measure the spooled upload, reject oversize early, and stream it to the setuid broker in chunks —
+    # never buffer the whole body in this worker (Finding 1).
+    sf = file.file
+    sf.seek(0, os.SEEK_END); size = sf.tell(); sf.seek(0)
+    if size <= 0:
+        raise HTTPException(status_code=400, detail="Empty file")
+    if MAX_UPLOAD_BYTES and size > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"Upload exceeds the {MAX_UPLOAD_BYTES}-byte limit")
+    async def _nfs_stream():
+        while True:
+            chunk = await file.read(262144)
+            if not chunk:
+                break
+            yield chunk
+    ok, err = await nfs_write(_uname(user), f"{base}/{safe}", _nfs_stream(), size)
     if ok:
         await audit.record("file.upload", category=audit.TRANSFER, target=f"{base}/{safe}",
-                           target_type="file", detail={"bytes": len(data), "name": safe},
+                           target_type="file", detail={"bytes": size, "name": safe},
                            **audit.ctx(request, user))
-        log.info("nfs_upload", user=_uname(user), path=f"{base}/{safe}", bytes=len(data))
-        return JSONResponse({"status": "success", "name": safe, "bytes": len(data)})
+        log.info("nfs_upload", user=_uname(user), path=f"{base}/{safe}", bytes=size)
+        return JSONResponse({"status": "success", "name": safe, "bytes": size})
     return JSONResponse({"status": "error", "error": err},
                         status_code=(403 if err == "permission denied" else 400))
