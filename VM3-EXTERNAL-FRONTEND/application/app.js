@@ -100,19 +100,6 @@ async function loadSharedLinks() {
     el.querySelectorAll('.xs-connect').forEach(b => b.onclick = (e) => { e.stopPropagation(); openMountHelper(links[+b.dataset.i]); });
 }
 
-// Recipient-facing summary of how to authenticate to a share outside the browser, per channel.
-function _recipAuthLine(l) {
-    const cred = (mode, scope) => mode === 'app_password'
-        ? (scope === 'per_recipient' ? 'your TransferHUB password' : 'a shared TransferHUB password')
-        : 'your directory password';
-    const parts = [];
-    if (l.webdav_auth_mode && l.webdav_auth_mode !== 'off')
-        parts.push(`🔒 Mount: ${cred(l.webdav_auth_mode, l.webdav_pw_scope)}`);
-    if (l.https_auth_mode && l.https_auth_mode !== 'off')
-        parts.push(`🌐 CLI: ${cred(l.https_auth_mode, l.https_pw_scope)}`);
-    return parts.length ? parts.join(' · ') : '🖥 Browser-only — open here to download';
-}
-
 // Per-user TransferHUB password: obfuscated but revealable + copyable, with a reset.
 // It's stored ENCRYPTED server-side (not just hashed), so it can be shown again — unlike a
 // one-time secret. Only the owner (a recipient) can fetch their own.
@@ -534,17 +521,6 @@ function escHtml(s) {
 // ── Share change-requests (3P) ──────────────────────────────────────────────
 // A 3P asks the data owners to create or change a share (add/remove files, change
 // recipients, extend, enable uploads) as one bundled request; a VCC reviews and applies it.
-function _reqSummaryText(r) {
-    const s = r.summary || {}, parts = [];
-    if (s.new_share) parts.push('New share');
-    if (s.add_files) parts.push(`add ${s.add_files} file(s)`);
-    if (s.remove_files) parts.push(`remove ${s.remove_files} file(s)`);
-    if (s.add_recipients) parts.push(`+${s.add_recipients} recipient(s)`);
-    if (s.rm_recipients) parts.push(`−${s.rm_recipients} recipient(s)`);
-    if (s.extend_h) parts.push(`extend ${Math.round(s.extend_h / 24)}d`);
-    if (s.enable_uploads) parts.push('enable uploads');
-    return parts.join(' · ') || '—';
-}
 
 async function loadMyRequests() {
     const el = document.getElementById('requests-cards');
@@ -853,64 +829,6 @@ async function openRequestModal() {
 // A setuid, ACL-enforced file/folder picker over /api/files. The 3P only ever sees entries their
 // own account can read (kernel-enforced by the storage-broker), so anything they pick is by
 // construction hardlinkable into a share (it already passes the Amt-02 read pre-check).
-async function openFilePicker(seed, onDone) {
-    _ensureShareCss();
-    const picked = new Map();
-    (seed || []).forEach(it => picked.set(it.path, it));
-    const m = document.createElement('div');
-    m.className = 'modal-overlay';
-    m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:10000;padding:20px';
-    m.innerHTML = `<div class="card sh" style="max-width:600px;width:100%;max-height:88vh;display:flex;flex-direction:column">
-      <div class="sh-hd"><div><h3>Pick files &amp; folders</h3><div class="sh-sub">You only see what your account can read.</div></div><button class="sh-x" id="fp-x">&times;</button></div>
-      <div style="display:flex;align-items:center;gap:10px;padding:8px 20px;border-top:1px solid var(--border);border-bottom:1px solid var(--border)">
-        <button class="btn btn-sm" id="fp-up" title="Up">⬆</button><span class="sh-crumb" id="fp-crumb" style="flex:1"></span></div>
-      <div id="fp-list" class="sh-pane-body" style="flex:1;overflow:auto;padding:6px 6px"></div>
-      <div class="sh-foot"><span class="sh-msg" id="fp-sum" style="color:var(--muted)"></span>
-        <div style="display:flex;gap:10px"><button class="btn" id="fp-cancel">Cancel</button><button class="btn btn-primary" id="fp-done">Add selected</button></div></div>
-    </div>`;
-    document.body.appendChild(m);
-    const close = () => m.remove();
-    m.querySelector('#fp-x').onclick = close; m.querySelector('#fp-cancel').onclick = close;
-    m.addEventListener('click', e => { if (e.target === m) close(); });
-    const sum = () => { m.querySelector('#fp-sum').textContent = picked.size ? `${picked.size} selected` : 'Nothing selected'; };
-
-    async function nav(vol, rel) {
-        vol = vol || ''; rel = rel || '';
-        const list = m.querySelector('#fp-list'); list.innerHTML = '<div class="sh-empty" style="padding:24px;text-align:center;color:var(--muted)"><div class="loader"></div></div>';
-        const up = m.querySelector('#fp-up');
-        up.disabled = !vol;
-        up.onclick = () => { if (!rel) nav('', ''); else nav(vol, rel.split('/').slice(0, -1).join('/')); };
-        let data;
-        try {
-            const url = vol ? `/api/files?vol=${encodeURIComponent(vol)}&path=${encodeURIComponent(rel)}` : '/api/files';
-            const res = await fetch(url);
-            if (_sessionLost(res)) { window.location.href = '/login.html'; return; }
-            data = await res.json();
-        } catch { list.innerHTML = '<div style="padding:20px;color:var(--muted)">Failed to load.</div>'; return; }
-        const atRoot = !vol;
-        m.querySelector('#fp-crumb').textContent = vol ? `${vol.replace(/^nfs:/, '')}${rel ? '/' + rel : ''}` : '🗄️ Volumes';
-        const files = (data.files || []).slice().sort((a, b) => { const ad = a.type === 'directory', bd = b.type === 'directory'; if (ad !== bd) return ad ? -1 : 1; return (a.name || '').localeCompare(b.name || ''); });
-        if (!files.length) { list.innerHTML = `<div style="padding:24px;text-align:center;color:var(--muted);font-size:12.5px">${atRoot ? 'No volumes available.' : 'Nothing here you can access.'}</div>`; return; }
-        list.innerHTML = files.map((f, i) => {
-            if (atRoot) return `<div class="sh-row" data-i="${i}"><span class="sh-nm nav">🗄️ ${escHtml(f.name)}</span><span class="sh-sz">open ›</span></div>`;
-            const isDir = f.type === 'directory', ck = picked.has(f.file_path) ? 'checked' : '';
-            return `<div class="sh-row"><input type="checkbox" class="fp-chk" data-i="${i}" ${ck}/><span class="sh-nm ${isDir ? 'nav' : ''}" data-i="${i}" style="display:inline-flex;align-items:center;gap:8px">${_fileIcon(isDir)}${escHtml(f.name)}</span><span class="sh-sz">${isDir ? '' : fxFmtSize(f.size)}</span></div>`;
-        }).join('');
-        if (atRoot) {
-            list.querySelectorAll('.sh-row').forEach(row => { const f = files[Number(row.dataset.i)]; row.onclick = () => nav(f.vol, f.rel_path || ''); });
-        } else {
-            list.querySelectorAll('.sh-nm.nav').forEach(el => { const f = files[Number(el.dataset.i)]; el.onclick = () => nav(vol, f.rel_path); });
-            list.querySelectorAll('.fp-chk').forEach(c => c.onchange = () => {
-                const f = files[Number(c.dataset.i)];
-                if (c.checked) picked.set(f.file_path, { path: f.file_path, name: f.name, type: f.type, vol: f.vol || vol });
-                else picked.delete(f.file_path);
-                sum();
-            });
-        }
-    }
-    m.querySelector('#fp-done').onclick = () => { onDone([...picked.values()]); close(); };
-    sum(); nav('', '');
-}
 document.addEventListener('click', (e) => {
     const nav = e.target.closest('.nav-item');
     if (nav && nav.dataset.section) showSection(nav.dataset.section);

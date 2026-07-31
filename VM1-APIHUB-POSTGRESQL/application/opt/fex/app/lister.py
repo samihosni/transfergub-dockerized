@@ -57,12 +57,6 @@ def _to_lister_path(path: str) -> str:
     return p
 
 
-def _tier(path: str) -> str:
-    """nfs|lustre label for logs."""
-    p = os.path.normpath(path or "")
-    return "nfs" if any(p == m or p.startswith(m + os.sep) for m in NFS_MOUNTS) else "lustre"
-
-
 def _headers(username: str) -> dict:
     return {"X-User": username, "X-Broker-Secret": BROKER_SECRET}
 

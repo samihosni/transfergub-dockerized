@@ -1162,42 +1162,6 @@ tr:hover td {
 
 
 
-.link-display {
-
-    display: flex;
-
-    gap: 0.5rem;
-
-    margin-top: 1rem;
-
-    background: rgba(0, 0, 0, 0.3);
-
-    padding: 0.5rem;
-
-    border-radius: 12px;
-
-    border: 1px solid var(--border);
-
-}
-
-
-
-.link-display input {
-
-    flex: 1;
-
-    background: none;
-
-    border: none;
-
-    color: white;
-
-    font-family: monospace;
-
-    padding: 0.5rem;
-
-}
-
 
 
 .modal-footer {

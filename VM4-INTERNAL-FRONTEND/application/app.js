@@ -25,10 +25,6 @@ const csrfToken = getCookie("fex_csrf");
 
 document.addEventListener('DOMContentLoaded', () => {
 
-    const csrfField = document.getElementById('csrf_create_link');
-
-    if (csrfField) csrfField.value = csrfToken;
-
     // Surface the pending-approval count on the nav badge without opening the section.
     fetch('/api/uploads').then(r => r.ok ? r.json() : null)
         .then(d => { if (d) _updateApprovalsBadge(d.uploads || []); }).catch(() => {});
@@ -52,16 +48,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
 document.addEventListener('click', (e) => {
 
-    // Close any open action menus
-
-    if (!e.target.closest('.action-menu') && !e.target.closest('.dataset-card')) {
-
-        document.querySelectorAll('.action-menu').forEach(m => m.remove());
-
-    }
-
-
-
     const navItem = e.target.closest('.nav-item');
 
     if (navItem && navItem.dataset.section) showSection(navItem.dataset.section);
@@ -70,8 +56,6 @@ document.addEventListener('click', (e) => {
     if (dashJump && dashJump.dataset.goto) showSection(dashJump.dataset.goto);
 
 
-
-    if (e.target.closest('#btn-new-link')) showSection('create');
 
     if (e.target.closest('#btn-new-share')) openNewShareModal();
 
@@ -82,24 +66,6 @@ document.addEventListener('click', (e) => {
     if (e.target.closest('#btn-refresh-shrequests')) loadShareRequests();
 
 
-
-    const datasetCard = e.target.closest('.dataset-card');
-
-    if (datasetCard && datasetCard.dataset.path) {
-
-        const isDir = datasetCard.dataset.type === 'directory';
-
-        if (isDir) {
-
-            showFolderMenu(datasetCard, datasetCard.dataset.path);
-
-        } else {
-
-            openForLink(datasetCard.dataset.path, 'file');
-
-        }
-
-    }
 
 
 
@@ -814,18 +780,6 @@ async function rejectUpload(id, name) {
 // ── Share change-requests (VCC review queue) ────────────────────────────────
 // A 3P asks to create or change a share; the VCC reviews (opens the editor pre-filled),
 // applies via the normal tools (ACL pre-check runs), then records approved/denied.
-function _shreqSummary(r) {
-    const s = r.summary || {}, parts = [];
-    if (s.new_share) parts.push('new share');
-    if (s.add_files) parts.push(`+ ${s.add_files} file(s)`);
-    if (s.remove_files) parts.push(`− ${s.remove_files} file(s)`);
-    if (s.add_recipients) parts.push(`+${s.add_recipients} recipient(s)`);
-    if (s.rm_recipients) parts.push(`−${s.rm_recipients} recipient(s)`);
-    if (s.extend_h) parts.push(`extend ${Math.round(s.extend_h / 24)}d`);
-    if (s.enable_uploads) parts.push('enable uploads');
-    return parts.join(' · ') || '—';
-}
-
 async function loadShareRequests() {
     const el = document.getElementById('shrequests-cards');
     if (!el) return;
@@ -1058,25 +1012,6 @@ function initOrgSelect(mountId, orgs, presetIds) {
     };
 }
 
-// A small custom choice dialog (browser confirm() only does OK/Cancel). `buttons` = [{key,label,cls}];
-// resolves to the chosen key (or null if dismissed). bodyHtml is trusted caller-built markup.
-function _shChoose(title, bodyHtml, buttons) {
-    _ensureShareCss();
-    return new Promise(resolve => {
-        const ov = document.createElement('div');
-        ov.className = 'modal-overlay';
-        ov.innerHTML = `<div class="modal-content glass sh" style="max-width:540px">
-            <div class="sh-hd"><h3>${escHtml(title)}</h3></div>
-            <div class="sh-body" style="padding-top:4px"><div class="sh-note" style="font-size:13px;line-height:1.6">${bodyHtml}</div></div>
-            <div class="sh-foot" style="justify-content:flex-end;gap:10px">${
-                buttons.map(b => `<button class="btn ${b.cls || 'btn-secondary'}" data-k="${escHtml(b.key)}">${b.label}</button>`).join('')}</div></div>`;
-        document.body.appendChild(ov);
-        const done = k => { ov.remove(); resolve(k); };
-        ov.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => done(b.dataset.k));
-        ov.addEventListener('click', e => { if (e.target === ov) done(null); });
-    });
-}
-
 // The Amt-02 override dialog (prototype §1.5): amber icon badge, per-file cards, a red callout, and
 // the Cancel — Add readable only — Share anyway button order. Resolves 'cancel' | 'readable' | 'force'.
 function _shOverrideDialog(un) {
@@ -1107,73 +1042,6 @@ function _shOverrideDialog(un) {
         ov.querySelectorAll('[data-k]').forEach(b => b.onclick = () => done(b.dataset.k));
         ov.addEventListener('click', e => { if (e.target === ov) done('cancel'); });
     });
-}
-
-// Searchable multi-select over a PRE-LOADED list of directory principals. `options` = [{name,id}]
-// (id = uid/gid, shown as a hint). Type to filter, click / Enter to add a chip; unknown names can
-// still be typed in (safety net) but the point is picking real SSSD entries. Writes CSV to #hiddenId.
-function initDirPicker(boxId, hiddenId, kind, options) {
-    _ensureDirPickerCss();
-    const box = document.getElementById(boxId);
-    const hidden = document.getElementById(hiddenId);
-    if (!box || !hidden) return null;
-    box.classList.add('chip-input');
-    const icon = kind === 'user' ? '\u{1F464}' : '\u{1F465}';
-    const opts = (options || []).map(o => typeof o === 'string' ? { name: o, id: null } : o);
-    const values = [];
-    const norm = v => { v = (v || '').trim().toLowerCase(); return kind === 'user' ? v.split('@')[0].trim() : v; };
-    const sync = () => { hidden.value = values.join(','); };
-
-    const wrap = document.createElement('div'); wrap.className = 'dir-wrap';
-    box.parentNode.insertBefore(wrap, box); wrap.appendChild(box);
-    const field = document.createElement('input');
-    field.type = 'text'; field.className = 'chip-field';
-    ['autocomplete=off', 'data-lpignore=true', 'data-1p-ignore=true', 'data-bwignore=true', 'data-form-type=other']
-        .forEach(a => { const [k, v] = a.split('='); field.setAttribute(k, v); });
-    field.placeholder = kind === 'user' ? 'Search people…' : 'Search groups…';
-    box.appendChild(field);
-    const drop = document.createElement('div'); drop.className = 'dir-drop'; wrap.appendChild(drop);
-
-    function renderChips() {
-        box.querySelectorAll('.chip').forEach(c => c.remove());
-        values.forEach((v, i) => {
-            const chip = document.createElement('span');
-            chip.className = 'chip' + (kind === 'group' ? ' chip-group' : '');
-            chip.innerHTML = `<span class="chip-ic">${icon}</span>${escHtml(v)}<button type="button" class="chip-x" aria-label="Remove ${escHtml(v)}">×</button>`;
-            chip.querySelector('.chip-x').onclick = e => { e.stopPropagation(); values.splice(i, 1); renderChips(); renderDrop(); };
-            box.insertBefore(chip, field);
-        });
-        sync();
-    }
-    function add(v) { const n = norm(v); if (n && !values.includes(n)) { values.push(n); renderChips(); } field.value = ''; renderDrop(); }
-    function renderDrop() {
-        if (document.activeElement !== field) { drop.style.display = 'none'; return; }   // only while focused
-        const q = norm(field.value);
-        const avail = opts.filter(o => !values.includes(o.name) && (!q || o.name.includes(q))).slice(0, 60);
-        if (!q && !avail.length) { drop.style.display = 'none'; return; }
-        drop.style.display = 'block';
-        drop.innerHTML = avail.length
-            ? avail.map(o => `<button type="button" class="dir-opt" data-v="${escHtml(o.name)}"><span class="chip-ic">${icon}</span>${escHtml(o.name)}${o.id != null ? `<span class="dir-id">${kind === 'user' ? 'uid' : 'gid'} ${o.id}</span>` : ''}</button>`).join('')
-            : `<div class="dir-empty">No match${q ? ` — press Enter to add “${escHtml(q)}”` : ''}</div>`;
-        drop.querySelectorAll('.dir-opt').forEach(b => b.onmousedown = e => { e.preventDefault(); add(b.dataset.v); field.focus(); });
-    }
-    field.addEventListener('input', renderDrop);
-    field.addEventListener('focus', () => { box.classList.add('focused'); renderDrop(); });
-    field.addEventListener('blur', () => { box.classList.remove('focused'); setTimeout(() => drop.style.display = 'none', 120); });
-    field.addEventListener('keydown', e => {
-        if (e.key === 'Enter') { e.preventDefault(); const first = drop.querySelector('.dir-opt'); if (first) add(first.dataset.v); else if (field.value.trim()) add(field.value); }
-        else if (e.key === ',' && field.value.trim()) { e.preventDefault(); add(field.value); }
-        else if (e.key === 'Backspace' && !field.value && values.length) { values.pop(); renderChips(); renderDrop(); }
-        else if (e.key === 'Escape') { drop.style.display = 'none'; }
-    });
-    box.addEventListener('click', () => field.focus());
-    // `add`/`preset` let a caller seed existing chips (e.g. an edit modal); `values` is the live array.
-    return {
-        clear: () => { values.length = 0; renderChips(); },
-        add,
-        preset: (arr) => { (arr || []).forEach(v => add(v)); },
-        values,
-    };
 }
 
 // Cache of the last-loaded shares list (so the edit modal can read a share's current
@@ -2196,549 +2064,6 @@ document.addEventListener('click', (e) => {
 
 // ── Folder action menu ─────────────────────────────────────────────────────
 
-function showFolderMenu(card, path) {
-
-    // Remove existing menus
-
-    document.querySelectorAll('.action-menu').forEach(m => m.remove());
-
-
-
-    const menu = document.createElement('div');
-
-    menu.className = 'action-menu';
-
-    menu.innerHTML = `
-
-        <div class="action-menu-item" id="am-browse">📂 Browse folder contents</div>
-
-        <div class="action-menu-item" id="am-link">🔗 Generate download/WebDAV link</div>
-
-    `;
-
-
-
-    // Position below the card
-
-    const rect = card.getBoundingClientRect();
-
-    menu.style.cssText = `
-
-        position: fixed;
-
-        top: ${rect.bottom + window.scrollY + 4}px;
-
-        left: ${rect.left + window.scrollX}px;
-
-        background: var(--surface2);
-
-        border: 1px solid var(--border);
-
-        border-radius: 8px;
-
-        padding: 6px 0;
-
-        z-index: 1000;
-
-        min-width: 220px;
-
-        box-shadow: 0 8px 24px rgba(0,0,0,.4);
-
-    `;
-
-
-
-    document.body.appendChild(menu);
-
-
-
-    menu.querySelector('#am-browse').addEventListener('click', () => {
-
-        menu.remove();
-
-        browseFolderModal(path);
-
-    });
-
-
-
-    menu.querySelector('#am-link').addEventListener('click', () => {
-
-        menu.remove();
-
-        openForLink(path, 'directory');
-
-    });
-
-}
-
-
-
-function escHtml(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g,
-        c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-}
-
-// Batch share link over several selected files/folders → one archive link,
-// served setuid as the named recipient (kernel enforces their ACL).
-function openBatchLinkModal(paths) {
-    document.querySelectorAll('#batch-link-modal').forEach(m => m.remove());
-    const inp = 'background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:9px 12px;font-size:13px;width:100%';
-    const modal = document.createElement('div');
-    modal.className = 'modal-overlay';
-    modal.id = 'batch-link-modal';
-    modal.innerHTML = `
-        <div class="modal-content glass" style="max-width:480px;">
-            <div class="modal-header">
-                <h3>🔗 Create link — ${paths.length} items</h3>
-                <button class="modal-close">&times;</button>
-            </div>
-            <div class="modal-body">
-                <p style="color:var(--muted);font-size:13px;margin:0 0 16px">Bundle the selected items into a single archive download link, served as the recipient — the kernel enforces their ACL, so only files they can read are included.</p>
-                <div class="form-group">
-                    <label>Recipient</label>
-                    <input type="text" id="bl-recipient" placeholder="Recipient name (e.g. andwit)" style="${inp}" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"/>
-                    <small style="color:var(--muted);font-size:11px;">Username or UPN whose access is enforced for this link.</small>
-                </div>
-                <div class="form-group">
-                    <label>Archive format</label>
-                    <select id="bl-type" style="${inp}">
-                        <option value="https-zip">📦 ZIP</option>
-                        <option value="https-tar">📦 TAR.GZ</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>Link lifetime (hours)</label>
-                    <input type="number" id="bl-ttl" value="24" min="1" max="168" style="${inp}"/>
-                </div>
-                <div id="bl-error" style="color:var(--danger);font-size:12px;margin-top:2px;display:none"></div>
-            </div>
-            <div class="modal-footer" style="display:flex;gap:1rem;justify-content:flex-end;">
-                <button class="btn btn-secondary modal-close-btn">Cancel</button>
-                <button class="btn btn-primary" id="bl-submit">🔗 Create link</button>
-            </div>
-        </div>`;
-    document.body.appendChild(modal);
-    const close = () => modal.remove();
-    modal.querySelector('.modal-close').onclick     = close;
-    modal.querySelector('.modal-close-btn').onclick = close;
-    modal.addEventListener('click', e => { if (e.target === modal) close(); });
-    modal.querySelector('#bl-recipient').focus();
-    const err  = modal.querySelector('#bl-error');
-    const fail = m => { err.textContent = m; err.style.display = 'block'; };
-    const submit = async () => {
-        const recipient = (modal.querySelector('#bl-recipient').value || '').trim();
-        const ttl = parseInt(modal.querySelector('#bl-ttl').value, 10);
-        if (!recipient) return fail('Enter the recipient (username or UPN).');
-        if (!ttl || ttl < 1 || ttl > 168) return fail('Lifetime must be between 1 and 168 hours.');
-        err.style.display = 'none';
-        const btn = modal.querySelector('#bl-submit');
-        btn.disabled = true; btn.textContent = 'Creating…';
-        const body = new FormData();
-        paths.forEach(p => body.append('file_paths', p));
-        body.append('link_type', modal.querySelector('#bl-type').value);
-        body.append('ttl_h', ttl);
-        body.append('recipient', recipient);
-        body.append('csrf_token', getCookie('fex_csrf'));
-        try {
-            const res = await fetch('/action/link/batch', { method: 'POST', body });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.status === 'success') { close(); showLinkModal(data.link, data.link_type); loadDashboard(); }
-            else { btn.disabled = false; btn.textContent = '🔗 Create link'; fail(data.detail || 'Failed to create link.'); }
-        } catch { btn.disabled = false; btn.textContent = '🔗 Create link'; fail('Network error.'); }
-    };
-    modal.querySelector('#bl-submit').onclick = submit;
-    modal.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
-}
-
-// A tag/token picker for recipient users or groups. Selected values show as
-// removable chips; a "Quick add" row below offers one-click pills for known groups
-// and people you've shared with before (live-filtered as you type). Free entry is
-// always allowed (Enter / comma). Writes comma-joined values into a hidden input so
-// the existing form submit picks them up unchanged.
-function initChipPicker(boxId, hiddenId, kind, suggestions) {
-    const box = document.getElementById(boxId);
-    const hidden = document.getElementById(hiddenId);
-    if (!box || !hidden) return null;
-    const icon = kind === 'user' ? '\u{1F464}' : '\u{1F465}';
-    const values = [];
-
-    const field = document.createElement('input');
-    field.type = 'text'; field.className = 'chip-field';
-    // Keep password managers out of this field (they ignore autocomplete="off").
-    field.setAttribute('autocomplete', 'off');
-    field.setAttribute('data-lpignore', 'true');    // LastPass
-    field.setAttribute('data-1p-ignore', 'true');   // 1Password
-    field.setAttribute('data-bwignore', 'true');    // Bitwarden
-    field.setAttribute('data-form-type', 'other');  // Dashlane / generic hint
-    // Avoid the word "username"/"email" in the placeholder — password managers read
-    // it as a login field and force their overlay in despite data-lpignore.
-    field.placeholder = kind === 'user' ? 'Type a name…' : 'Type a group…';
-    box.appendChild(field);
-
-    const palette = document.createElement('div');
-    palette.className = 'chip-palette';
-    box.parentNode.insertBefore(palette, box.nextSibling);
-
-    const norm = v => { v = (v || '').trim().toLowerCase(); return kind === 'user' ? v.split('@')[0].trim() : v; };
-    const sync = () => { hidden.value = values.join(','); };
-
-    function renderChips() {
-        box.querySelectorAll('.chip').forEach(c => c.remove());
-        values.forEach((v, i) => {
-            const chip = document.createElement('span');
-            chip.className = 'chip' + (kind === 'group' ? ' chip-group' : '');
-            chip.innerHTML = `<span class="chip-ic">${icon}</span>${escHtml(v)}<button type="button" class="chip-x" aria-label="Remove ${escHtml(v)}">×</button>`;
-            chip.querySelector('.chip-x').addEventListener('click', e => { e.stopPropagation(); values.splice(i, 1); renderChips(); });
-            box.insertBefore(chip, field);
-        });
-        sync(); renderPalette();
-    }
-    function add(v) { const n = norm(v); if (n && !values.includes(n)) { values.push(n); renderChips(); } field.value = ''; renderPalette(); }
-    function renderPalette() {
-        const q = norm(field.value);
-        const avail = suggestions.filter(s => !values.includes(s) && (!q || s.includes(q))).slice(0, 12);
-        if (!avail.length) { palette.style.display = 'none'; palette.innerHTML = ''; return; }
-        palette.style.display = 'flex';
-        palette.innerHTML = '<span class="chip-palette-lbl">Quick add</span>' +
-            avail.map(s => `<button type="button" class="chip-add${kind === 'group' ? ' chip-add-group' : ''}" data-v="${escHtml(s)}"><span class="chip-ic">${icon}</span>${escHtml(s)}</button>`).join('');
-        palette.querySelectorAll('.chip-add').forEach(b => b.addEventListener('click', e => { e.preventDefault(); add(b.dataset.v); field.focus(); }));
-    }
-    field.addEventListener('input', renderPalette);
-    field.addEventListener('focus', () => box.classList.add('focused'));
-    field.addEventListener('blur', () => box.classList.remove('focused'));
-    field.addEventListener('keydown', e => {
-        if (e.key === 'Enter' || e.key === ',') { if (field.value.trim()) { e.preventDefault(); add(field.value); } }
-        else if (e.key === 'Backspace' && !field.value && values.length) { values.pop(); renderChips(); }
-    });
-    box.addEventListener('click', () => field.focus());
-    renderPalette();
-    return { clear: () => { values.length = 0; renderChips(); } };
-}
-
-
-// Fetch typeahead sources once and wire the Create-Link recipient pickers.
-async function initLinkRecipientPickers() {
-    if (!document.getElementById('chips-users')) return;
-    let sug = { users: [], groups: [] };
-    try { const r = await fetch('/api/link-recipients'); if (r.ok) sug = await r.json(); } catch {}
-    initChipPicker('chips-users', 'f-recipient-users', 'user', sug.users || []);
-    initChipPicker('chips-groups', 'f-recipient-groups', 'group', sug.groups || []);
-}
-
-// Confirmation for an AUTHENTICATED (group / multi-user) link — there's no copyable
-// URL; recipients find it in their portal under "Shared with me" and download as
-// themselves (kernel enforces each person's own ACL).
-function showSharedLinkModal(recipients) {
-    const chips = (arr, kind) => (arr || []).map(x =>
-        `<span class="badge" style="background:var(--surface2);margin:2px 4px 2px 0;display:inline-block">${kind}${escHtml(x)}</span>`).join('') || '<span style="color:var(--muted)">—</span>';
-    const modal = document.createElement('div');
-    modal.className = 'modal-overlay';
-    modal.innerHTML = `
-        <div class="modal-content glass" style="max-width:480px;">
-            <div class="modal-header"><h3>🔗 Link shared</h3><button class="modal-close">&times;</button></div>
-            <div class="modal-body">
-                <p style="color:var(--muted);font-size:13px;margin:0 0 14px">There's no copyable URL for a group or multi-user link. The people below will see it in their portal under <strong>Shared with me</strong> and download it there — each served as themselves, so the kernel enforces their own access.</p>
-                <div class="form-group"><label>Users</label><div>${chips(recipients && recipients.users, '👤 ')}</div></div>
-                <div class="form-group"><label>Groups</label><div>${chips(recipients && recipients.groups, '👥 ')}</div></div>
-            </div>
-            <div class="modal-footer" style="display:flex;justify-content:flex-end">
-                <button class="btn btn-primary modal-close-btn">Done</button>
-            </div>
-        </div>`;
-    document.body.appendChild(modal);
-    const close = () => modal.remove();
-    modal.querySelector('.modal-close').onclick = close;
-    modal.querySelector('.modal-close-btn').onclick = close;
-    modal.addEventListener('click', e => { if (e.target === modal) close(); });
-}
-
-// Reveal a role-gated nav item / stat card. Null-safe on purpose: a cached
-// index.html that predates a new nav item must NOT let one missing element
-// throw and abort loadDashboard — which would hide every menu revealed after it.
-function reveal(id, disp = 'flex') {
-    const el = document.getElementById(id);
-    if (el) el.style.display = disp;
-}
-
-
-
-
-// ── Browse folder in modal ─────────────────────────────────────────────────
-
-async function browseFolderModal(folderPath) {
-
-    const modal = document.createElement('div');
-
-    modal.className = 'modal-overlay';
-
-    modal.id = 'browse-modal';
-
-    modal.innerHTML = `
-
-        <div class="modal-content glass" style="max-width:700px;max-height:80vh;display:flex;flex-direction:column;">
-
-            <div class="modal-header">
-
-                <h3 id="browse-modal-title">📂 ${escHtml(folderPath.split('/').pop())}</h3>
-
-                <button class="modal-close">&times;</button>
-
-            </div>
-
-            <div id="browse-breadcrumb" style="padding:8px 20px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)"></div>
-
-            <div class="modal-body" style="overflow-y:auto;flex:1;padding:0;">
-
-                <div style="text-align:center;padding:40px"><div class="loader"></div></div>
-
-            </div>
-
-        </div>
-
-    `;
-
-    document.body.appendChild(modal);
-
-    modal.querySelector('.modal-close').onclick = () => modal.remove();
-
-
-
-    let rootPath = null;
-
-    const parts = folderPath.replace(/\/$/, '').split('/');
-
-    if (parts.length >= 4) rootPath = parts.slice(0, 4).join('/');
-
-
-
-    let allFilesCache = null;
-
-
-
-    async function renderLevel(currentPath) {
-
-        modal.querySelector('#browse-modal-title').textContent = '📂 ' + currentPath.split('/').pop();
-
-        const body = modal.querySelector('.modal-body');
-
-        body.innerHTML = '<div style="text-align:center;padding:40px"><div class="loader"></div></div>';
-
-
-
-        try {
-
-            if (!allFilesCache) {
-
-                const res  = await fetch('/api/files');
-
-                const data = await res.json();
-
-                allFilesCache = data.files;
-
-            }
-
-
-
-            const children = allFilesCache.filter(f => {
-
-                const parent = f.file_path.replace(/\/$/, '').split('/').slice(0, -1).join('/');
-
-                return parent === currentPath.replace(/\/$/, '');
-
-            });
-
-
-
-            // Breadcrumb
-
-            const bc = modal.querySelector('#browse-breadcrumb');
-
-            const rel = rootPath ? currentPath.replace(rootPath, '').replace(/^\//, '') : '';
-
-            const crumbs = rel ? rel.split('/') : [];
-
-            let bcHtml = `<span class="crumb" data-path="${escHtml(rootPath || currentPath)}" style="cursor:pointer;color:var(--accent)">🏠 Root</span>`;
-
-            let acc = rootPath || currentPath;
-
-            crumbs.forEach(c => {
-
-                acc += '/' + c;
-
-                bcHtml += ` / <span class="crumb" data-path="${escHtml(acc)}" style="cursor:pointer;color:var(--accent)">${escHtml(c)}</span>`;
-
-            });
-
-            bc.innerHTML = bcHtml;
-
-            bc.querySelectorAll('.crumb').forEach(el => {
-
-                el.addEventListener('click', () => renderLevel(el.dataset.path));
-
-            });
-
-
-
-            if (children.length === 0) {
-
-                body.innerHTML = '<div class="empty" style="padding:40px">Folder is empty or not synced yet</div>';
-
-                return;
-
-            }
-
-
-
-            children.sort((a, b) => {
-
-                const aDir = a.type === 'directory', bDir = b.type === 'directory';
-
-                if (aDir !== bDir) return aDir ? -1 : 1;
-
-                return (a.filename || a.name).localeCompare(b.filename || b.name);
-
-            });
-
-
-
-            body.innerHTML = `
-
-                <table style="width:100%">
-
-                    <thead><tr>
-
-                        <th style="padding:12px 16px;font-size:11px;color:var(--muted);text-transform:uppercase;border-bottom:1px solid var(--border)">Name</th>
-
-                        <th style="padding:12px 16px;font-size:11px;color:var(--muted);text-transform:uppercase;border-bottom:1px solid var(--border)">Type</th>
-
-                        <th style="padding:12px 16px;font-size:11px;color:var(--muted);text-transform:uppercase;border-bottom:1px solid var(--border)">Size</th>
-
-                        <th style="padding:12px 16px;font-size:11px;color:var(--muted);text-transform:uppercase;border-bottom:1px solid var(--border)">Action</th>
-
-                    </tr></thead>
-
-                    <tbody>
-
-                        ${children.map((f, idx) => {
-
-                            const isDir = f.type === 'directory';
-
-                            const icon  = _fileIcon(isDir);
-
-                            const size  = isDir ? '—' : (f.size !== undefined ? `${f.size} bytes` : '—');
-
-                            const action = isDir
-
-                                ? `<button class="btn btn-sm btn-open-folder" data-idx="${idx}">Open</button>
-
-                                   <button class="btn btn-sm btn-primary btn-browse-link" data-idx="${idx}">🔗 Link</button>`
-
-                                : `<button class="btn btn-sm btn-primary btn-browse-link" data-idx="${idx}">🔗 Link</button>`;
-
-                            return `<tr style="border-bottom:1px solid var(--border)">
-
-                                <td style="padding:10px 16px">${icon} ${escHtml(f.filename || f.name)}</td>
-
-                                <td style="padding:10px 16px;color:var(--muted)">${isDir ? 'Folder' : 'File'}</td>
-
-                                <td style="padding:10px 16px;color:var(--muted)">${size}</td>
-
-                                <td style="padding:10px 16px">${action}</td>
-
-                            </tr>`;
-
-                        }).join('')}
-
-                    </tbody>
-
-                </table>
-
-            `;
-
-
-
-            body.querySelectorAll('.btn-open-folder').forEach(btn => {
-
-                btn.addEventListener('click', () => {
-
-                    const f = children[parseInt(btn.dataset.idx, 10)];
-
-                    renderLevel(f.file_path);
-
-                });
-
-            });
-
-
-
-            body.querySelectorAll('.btn-browse-link').forEach(btn => {
-
-                btn.addEventListener('click', () => {
-
-                    const f = children[parseInt(btn.dataset.idx, 10)];
-
-                    modal.remove();
-
-                    openForLink(f.file_path, f.type || 'file');
-
-                });
-
-            });
-
-
-
-        } catch (err) {
-
-            console.error('browseFolderModal error:', err);
-
-            body.innerHTML = '<div class="empty" style="color:var(--danger);padding:40px">Failed to load folder contents</div>';
-
-        }
-
-    }
-
-
-
-    renderLevel(folderPath);
-
-}
-
-
-
-// ── Select item for link generation ───────────────────────────────────────
-
-function openForLink(path, type) {
-
-    const isDir = type === 'directory';
-
-    document.getElementById('f-path').value = path;
-
-    document.getElementById('f-type').value = type || 'file';
-
-    document.getElementById('btn-create-link').disabled = false;
-
-
-
-    const proto = document.getElementById('f-protocol');
-
-    if (proto) {
-
-        proto.innerHTML = isDir
-
-            ? `<option value="https-tar">📦 HTTPS — Download as TAR.GZ</option>
-
-               <option value="webdav">📂 WebDAV — Mount as Network Drive</option>`
-
-            : `<option value="https">⬇ HTTPS — Direct Download</option>
-
-               <option value="webdav">📂 WebDAV — Browse Parent Folder</option>`;
-
-    }
-
-    showSection('create');
-
-}
 
 
 
@@ -2779,6 +2104,19 @@ function showToast(msg, type = 'success') {
 
 
 // ── Dashboard ──────────────────────────────────────────────────────────────
+
+function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g,
+        c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+// Reveal a role-gated nav item / stat card. Null-safe on purpose: a cached index.html that
+// predates a new nav item must NOT let one missing element throw and abort loadDashboard.
+function reveal(id, disp = 'flex') {
+    const el = document.getElementById(id);
+    if (el) el.style.display = disp;
+}
+
 
 async function loadDashboard() {
 
@@ -2968,97 +2306,6 @@ async function renderDashboard() {
 
 // ── TTL Update Modal ───────────────────────────────────────────────────────
 
-function showTtlModal(linkId) {
-
-    const modal = document.createElement('div');
-
-    modal.className = 'modal-overlay';
-
-    modal.innerHTML = `
-
-        <div class="modal-content glass" style="max-width:400px;">
-
-            <div class="modal-header">
-
-                <h3>⏱ Update Link TTL</h3>
-
-                <button class="modal-close">&times;</button>
-
-            </div>
-
-            <div class="modal-body">
-
-                <p style="color:var(--muted);margin-bottom:16px">Set new expiry from now:</p>
-
-                <div class="form-group">
-
-                    <label>New TTL (hours)</label>
-
-                    <input type="number" id="ttl-input" value="24" min="1" max="720"
-
-                        style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:9px 12px;font-size:13px;width:100%"/>
-
-                </div>
-
-            </div>
-
-            <div class="modal-footer" style="display:flex;gap:1rem;justify-content:flex-end;">
-
-                <button class="btn btn-secondary modal-close-btn">Cancel</button>
-
-                <button class="btn btn-primary" id="ttl-confirm">Update</button>
-
-            </div>
-
-        </div>
-
-    `;
-
-    document.body.appendChild(modal);
-
-    modal.querySelector('.modal-close').onclick     = () => modal.remove();
-
-    modal.querySelector('.modal-close-btn').onclick = () => modal.remove();
-
-    modal.querySelector('#ttl-confirm').onclick = async () => {
-
-        const ttlH = parseInt(modal.querySelector('#ttl-input').value);
-
-        if (!ttlH || ttlH < 1) return showToast('Invalid TTL', 'error');
-
-        const fd = new FormData();
-
-        fd.append('csrf_token', csrfToken);
-
-        fd.append('link_id', linkId);
-
-        fd.append('ttl_h', ttlH);
-
-        try {
-
-            const res  = await fetch('/action/link/ttl', { method: 'POST', body: fd });
-
-            const data = await res.json();
-
-            if (data.status === 'updated') {
-
-                modal.remove();
-
-                showToast(`✅ TTL updated — expires ${new Date(data.expires_at).toLocaleString()}`);
-
-                loadDashboard();
-
-            } else {
-
-                showToast('❌ Failed to update TTL', 'error');
-
-            }
-
-        } catch { showToast('❌ Network error', 'error'); }
-
-    };
-
-}
 
 
 
@@ -3066,53 +2313,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     loadDashboard();
 
-    initLinkRecipientPickers();
-
-
-
-    // ── Link Generation ────────────────────────────────────────────────────
-
-    const linkForm = document.getElementById('link-form');
-
-    if (linkForm) {
-
-        linkForm.addEventListener('submit', async (e) => {
-
-            e.preventDefault();
-
-            const formData = new FormData(linkForm);
-
-            const u = (formData.get('recipient_users') || '').trim();
-            const g = (formData.get('recipient_groups') || '').trim();
-            if (!u && !g) { showToast('❌ Add at least one recipient user or group', 'error'); return; }
-
-            try {
-
-                const res  = await fetch('/action/link/new', { method: 'POST', body: formData });
-
-                const data = await res.json();
-
-                if (data.status === 'success') {
-
-                    if (data.authenticated) {
-                        showSharedLinkModal(data.recipients);
-                    } else {
-                        showLinkModal(data.link, data.link_type);
-                    }
-
-                    loadDashboard();
-
-                } else {
-
-                    showToast('❌ ' + (data.detail || 'Failed to generate link'), 'error');
-
-                }
-
-            } catch { showToast('❌ Network error', 'error'); }
-
-        });
-
-    }
 
 
 
@@ -3294,99 +2494,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
 
-    // ── Link Modal ─────────────────────────────────────────────────────────
-
-    function showLinkModal(url, linkType) {
-
-        const isWebdav  = linkType === 'webdav';
-
-        const isArchive = linkType === 'https-tar' || linkType === 'https-zip';
-
-        const icon  = isWebdav ? '📂' : isArchive ? '📦' : '🎉';
-
-        const title = isWebdav ? 'WebDAV Link Generated!' : isArchive ? 'Archive Link Generated!' : 'Link Generated!';
-
-        const label = isWebdav ? '📂 Open / Mount' : isArchive ? '📦 Download TAR' : '⬇ Download';
-
-
-
-        // For WebDAV, also show Windows mount instructions
-
-        const extraInfo = isWebdav ? `
-
-            <div style="margin-top:16px;padding:12px;background:var(--surface2);border-radius:8px;font-size:12px;color:var(--muted)">
-
-                <strong style="color:var(--text)">Mount as Windows Network Drive:</strong><br>
-
-                In File Explorer → Map Network Drive → enter:<br>
-
-                <code style="color:var(--accent)">${escHtml(url)}</code>
-
-            </div>` : '';
-
-
-
-        const modal = document.createElement('div');
-
-        modal.className = 'modal-overlay';
-
-        modal.innerHTML = `
-
-            <div class="modal-content glass">
-
-                <div class="modal-header">
-
-                    <h3>${icon} ${title}</h3>
-
-                    <button class="modal-close">&times;</button>
-
-                </div>
-
-                <div class="modal-body">
-
-                    <p>Your link is ready:</p>
-
-                    <div class="link-display">
-
-                        <input type="text" value="${escHtml(url)}" readonly id="modal-link-input">
-
-                        <button class="btn btn-primary" id="modal-copy-btn">Copy</button>
-
-                    </div>
-
-                    ${extraInfo}
-
-                </div>
-
-                <div class="modal-footer" style="display:flex;gap:1rem;justify-content:center;">
-
-                    <a href="${escHtml(url)}" target="_blank" class="btn btn-success" style="text-decoration:none;display:inline-block;flex:1;">${label}</a>
-
-                    <button class="btn btn-secondary modal-close-btn" style="flex:1;">Close</button>
-
-                </div>
-
-            </div>
-
-        `;
-
-        document.body.appendChild(modal);
-
-        modal.querySelector('.modal-close').onclick     = () => modal.remove();
-
-        modal.querySelector('.modal-close-btn').onclick = () => modal.remove();
-
-        modal.querySelector('#modal-copy-btn').onclick  = () => {
-
-            modal.querySelector('#modal-link-input').select();
-
-            document.execCommand('copy');
-
-            modal.querySelector('#modal-copy-btn').textContent = 'Copied!';
-
-        };
-
-    }
 
 });
 
@@ -3520,7 +2627,7 @@ function fxRender(data) {
             <td class="fx-muted">${isDir ? '—' : fxFmtSize(f.size)}</td>
             <td class="fx-muted">${fxFmtDate(f.mtime)}</td>
             <td class="fx-muted fx-mono" title="POSIX mode — what actually decides access">${escHtml(fxMode(f.mode, f.type) || '—')}</td>
-            <td style="text-align:right;white-space:nowrap">${noRead ? '' : dl + `<button class="btn btn-sm btn-primary fx-link" data-i="${i}" style="margin-left:6px">🔗 Link</button>`}</td></tr>`;
+            <td style="text-align:right;white-space:nowrap">${noRead ? '' : dl}</td></tr>`;
     }).join('');
 
     const selHead = atRoot ? '<th></th>' : '<th style="width:32px"><input type="checkbox" id="fx-selall" title="Select all"></th>';
@@ -3539,10 +2646,6 @@ function fxRender(data) {
         const f = files[parseInt(el.closest('.fx-row').dataset.i, 10)];
         el.addEventListener('click', () => atRoot ? fxNavigate(f.vol, f.rel_path || '') : fxNavigate(fxVol, f.rel_path));
     });
-    list.querySelectorAll('.fx-link').forEach(btn => {
-        btn.addEventListener('click', (e) => { e.stopPropagation(); const f = files[parseInt(btn.dataset.i, 10)]; openForLink(f.file_path, f.type || 'file'); });
-    });
-
     if (!atRoot) {
         const selbarEl = document.getElementById('fx-selbar');
         const countEl  = document.getElementById('fx-selcount');

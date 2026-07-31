@@ -13,7 +13,6 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from app import db
 from app import audit
 from app.logging_conf import log
 from app.auth.session import read_session, get_source, SESSION_COOKIE, CSRF_COOKIE
@@ -40,12 +39,6 @@ async def logout(request: Request):
     user = None
     try:
         user = read_session(request)
-        if user and user.get("session_id"):
-            try:
-                async with db.pg_pool.acquire(timeout=2.0) as conn:
-                    await conn.execute("DELETE FROM sessions WHERE session_id=$1", user["session_id"])
-            except Exception as e:
-                log.warning("logout_db_fail", error=str(e))
     except Exception as e:
         log.error("logout_error", error=str(e))
 

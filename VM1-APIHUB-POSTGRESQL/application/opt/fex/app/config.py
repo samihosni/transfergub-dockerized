@@ -38,17 +38,11 @@ def _require_env(name: str) -> str:
 
 POSTGRES_DSN     = _require_env("POSTGRES_DSN")
 
-PG_DSN_SYNC      = POSTGRES_DSN  # sync (psycopg2) connection string for local_authenticate
 
 
 
 
 
-
-
-
-
-DATAMOVER_URL    = os.getenv("DATAMOVER_URL",    "http://10.202.148.174:9443")
 
 
 
@@ -77,10 +71,6 @@ CSRF_SECRET      = _require_env("CSRF_SECRET")
 
 
 SESSION_TTL_H    = int(os.getenv("SESSION_TTL_H","8"))
-
-
-
-LOG_LEVEL        = os.getenv("LOG_LEVEL",        "info")
 
 
 
@@ -166,27 +156,8 @@ OAUTH_REDIRECT_URI   = _require_env("OAUTH_REDIRECT_URI")
 
 
 
-OAUTH_SCOPES         = os.getenv("OAUTH_SCOPES", "openid profile email")
-
-
-
-
-
-
-
-# Prefer discovery; only set the three manual endpoints if the provider
-
-# has no .well-known/openid-configuration.
-
-OAUTH_DISCOVERY_URL  = os.getenv("OAUTH_DISCOVERY_URL", "")
-
-OAUTH_AUTHORIZE_URL  = os.getenv("OAUTH_AUTHORIZE_URL", "")
-
-OAUTH_TOKEN_URL      = os.getenv("OAUTH_TOKEN_URL", "")
-
-OAUTH_JWKS_URL       = os.getenv("OAUTH_JWKS_URL", "")
-
-
+# NOTE: OAUTH_SCOPES / OAUTH_DISCOVERY_URL / OAUTH_AUTHORIZE_URL / OAUTH_TOKEN_URL / OAUTH_JWKS_URL
+# are read directly by oauth.py (its own os.getenv) — not duplicated here.
 
 OAUTH_EXPECTED_ISSUER = _require_env("OAUTH_EXPECTED_ISSUER")
 

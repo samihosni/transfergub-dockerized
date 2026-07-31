@@ -50,22 +50,6 @@ Endpoints:
 
 
 
-  POST /action/request/new     - request access to a file (3P only)
-
-
-
-  GET  /api/requests           - list requests (3P sees own, VCC sees all pending)
-
-
-
-  POST /action/request/approve - approve a 3P request (VCC only)
-
-
-
-  POST /action/request/deny    - deny a 3P request (VCC only)
-
-
-
   POST /action/upload/init     - init an upload session, returns upload token
 
 
@@ -373,9 +357,6 @@ _DENIAL_EVENTS = {
     "/action/link/batch":       ("link.create",           audit.ADMIN),
     "/action/link/ttl":         ("link.ttl",              audit.ADMIN),
     "/action/link/revoke":      ("link.revoke",           audit.ADMIN),
-    "/action/request/new":      ("request.create",        audit.ADMIN),
-    "/action/request/approve":  ("request.approve",       audit.ADMIN),
-    "/action/request/deny":     ("request.deny",          audit.ADMIN),
     "/action/upload/init":      ("upload.init",           audit.TRANSFER),
     "/action/upload/nfs":       ("file.upload",           audit.TRANSFER),
     "/action/download":         ("file.download",         audit.TRANSFER),

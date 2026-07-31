@@ -31,13 +31,6 @@ http_request_duration_seconds = Histogram(
     buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
 )
 
-# ── 3P request -> review latency (observed inline in routes/requests.py) ──────
-request_review_latency_seconds = Histogram(
-    "fex_request_review_latency_seconds",
-    "Seconds from a 3P request to its approval/denial",
-    buckets=(5, 30, 60, 300, 900, 3600, 6 * 3600, 24 * 3600, 3 * 24 * 3600, 7 * 24 * 3600),
-)
-
 
 def http_route(request) -> str:
     """The matched route TEMPLATE, never the raw path. Raw paths are attacker-
