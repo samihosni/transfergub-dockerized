@@ -225,41 +225,6 @@ def _write_stream_as_user(uid, gid, gids, path, src, length):
         return {"error": "no response"}
 
 
-def _write_as_user(uid, gid, gids, path, data):
-    """Fork; the child drops to (uid, gid, gids) and writes `data` to `path` (O_CREAT|O_TRUNC).
-    The kernel enforces write access — a dir the user can't write yields PermissionError, and the
-    new file is owned by the user. Returns {"ok":bytes} or {"error":...}."""
-    r, w = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.close(r)
-            os.setgroups(gids[:]); os.setgid(gid); os.setuid(uid)
-            if os.getuid() != uid:
-                os.write(w, b'{"error":"privdrop failed"}'); os._exit(0)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.write(w, json.dumps({"ok": len(data)}).encode())
-        except PermissionError:
-            try: os.write(w, b'{"error":"permission denied"}')
-            except Exception: pass
-        except (IsADirectoryError, FileNotFoundError, NotADirectoryError):
-            try: os.write(w, b'{"error":"bad target"}')
-            except Exception: pass
-        except Exception as ex:            # noqa: BLE001
-            try: os.write(w, json.dumps({"error": "write failed: %s" % ex}).encode())
-            except Exception: pass
-        os._exit(0)
-    os.close(w)
-    buf = _readn(r, 65536)
-    os.close(r); os.waitpid(pid, 0)
-    try:
-        return json.loads(buf) if buf else {"error": "no output"}
-    except Exception:
-        return {"error": "bad child output"}
-
-
 _DU_CAP_FILES = int(os.getenv("LISTER_DU_CAP_FILES", "2000000"))
 _DU_CAP_BYTES = int(os.getenv("LISTER_DU_CAP_BYTES", str(200 * 1024 ** 3)))   # 200 GiB
 _DU_CAP_SECS  = float(os.getenv("LISTER_DU_CAP_SECS", "10"))

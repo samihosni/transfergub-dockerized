@@ -157,6 +157,12 @@ services:
       FEX_NFS_MOUNTS: ${FEX_NFS_MOUNTS:-/home,/shared}
       FEX_NFS_HOME_MOUNT: ${FEX_NFS_HOME_MOUNT:-/home}
       FEX_LUSTRE_MOUNTS: ${FEX_LUSTRE_MOUNTS:-/mnt/remote_tmp}
+      # Upload guardrails — wired through so the docker/.env values actually reach the app
+      # (they were read by config.py but never passed to the container). Fallbacks = config.py defaults.
+      FEX_INCOMING_QUOTA_DEFAULT_BYTES: ${FEX_INCOMING_QUOTA_DEFAULT_BYTES:-0}
+      FEX_MAX_UPLOAD_BYTES: ${FEX_MAX_UPLOAD_BYTES:-2147483648}
+      FEX_MAX_PENDING_PER_USER: ${FEX_MAX_PENDING_PER_USER:-25}
+      FEX_QUARANTINE_TTL_DAYS: ${FEX_QUARANTINE_TTL_DAYS:-14}
       FEX_CATALOG_BACKEND: starfish
       STARFISH_API_URL: http://starfish-mock:8080
       STARFISH_QUERY_BY: username

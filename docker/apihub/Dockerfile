@@ -1,5 +1,5 @@
 # The apihub (FastAPI/gunicorn). No native build deps needed: the app talks to
-# Postgres via asyncpg + psycopg2-binary, and does NO
+# Postgres via asyncpg and does NO
 # direct AD/LDAP (identity/roles come from the OIDC token), so python-ldap and
 # its libldap/gcc build layer are gone.
 FROM python:3.12-slim

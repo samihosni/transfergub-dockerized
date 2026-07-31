@@ -2,10 +2,12 @@
 # setuid to the requesting user before reading, so the KERNEL enforces access. Kept minimal and on
 # the isolated internal network only.
 #
-# DEV identity: the demo users/groups are baked into NSS here so getpwnam/getgrouplist resolve them
-# and match the uids the nfs-seed / lustre-seed chown onto /home, /shared and the Lustre dirs. Groups
-# mirror the OpenLDAP realm (hpe-access:50000, za-access:50001, grp-3pp-<partner>:50100+). In PROD this image
-# would instead join AD via SSSD (drop these groupadd/useradd lines) — the lister code is identical.
+# IDENTITY: NSS is `sss files` (nsswitch written below). In PROD the host's SSSD sockets are bind-mounted
+# in (FEX_USE_HOST_SSSD on the deploy) so getpwnam/getgrouplist resolve AD via nss_sss. In DEV there is no
+# socket, so nss_sss returns UNAVAIL and NSS falls through to `files` — the demo users/groups baked in
+# below (their uids match what nfs-seed / lustre-seed chown onto /home, /shared and the Lustre dirs;
+# groups mirror the OpenLDAP realm: hpe-access:50000, za-access:50001, grp-3pp-<partner>:50100+). One image
+# serves both modes; the lister code is identical.
 FROM python:3.12-slim
 
 # `acl` provides setfacl/getfacl — needed by the txhub namespace management (grants
@@ -14,10 +16,16 @@ FROM python:3.12-slim
 # `bzip2 xz-utils zstd` back the tar.bz2/tar.xz/tar.zst archive formats (gzip/tar ship
 # with the base image); `zipstream-ng` streams zip (the Info-ZIP `zip` CLI cannot — it
 # seeks to backpatch the central directory, so it needs a seekable file, not a pipe).
+# `libnss-sss` lets NSS resolve identity through a (host) SSSD when its socket is mounted; it falls back
+# to `files` when absent (dev) — see the nsswitch.conf written below.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends acl bzip2 xz-utils zstd \
+    && apt-get install -y --no-install-recommends acl bzip2 xz-utils zstd libnss-sss \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir zipstream-ng
+
+# Resolve users/groups via SSSD first (host AD in prod), then the baked /etc/passwd (dev). The slim base
+# ships no nsswitch.conf, so glibc would otherwise never consult nss_sss — write an explicit one.
+RUN printf 'passwd:     sss files\ngroup:      sss files\nshadow:     files sss\nhosts:      files dns\nnetworks:   files\nprotocols:  db files\nservices:   db files\nethers:     db files\nrpc:        db files\n' > /etc/nsswitch.conf
 
 RUN set -eux; \
     groupadd -g 50000 hpe-access; \
