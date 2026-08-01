@@ -1,0 +1,41 @@
+# THROWAWAY probe pipeline — determines what the GitLab runners can do for an airgap image build.
+# Read the job logs (Build → Jobs), then we design the real pipeline and DELETE this file.
+#
+# What we're learning:
+#   * do runners even run (and what executor/tooling do they have)
+#   * can they reach the base-image registries we build FROM (docker.io / quay.io / redhat)
+#   * can a runner actually BUILD a container image (docker-in-docker path)
+#   * can they reach the GitLab Container Registry (to push to, later)
+
+stages:
+  - probe
+
+# 1) Runner context + egress to the base-image registries. 200/401 = reachable (401 just = needs auth).
+egress-probe:
+  stage: probe
+  image: alpine:3.20
+  script:
+    - echo "===== runner / context ====="
+    - uname -a
+    - sed -n '1,2p' /etc/os-release || true
+    - echo "runner        : ${CI_RUNNER_DESCRIPTION:-?}   tags: ${CI_RUNNER_TAGS:-?}"
+    - echo "gitlab registry: ${CI_REGISTRY:-?}   image base: ${CI_REGISTRY_IMAGE:-?}"
+    - echo "===== can we install tools / reach registries? ====="
+    - apk add --no-cache curl >/dev/null 2>&1 && echo "apk add curl OK (alpine repo reachable)" || echo "apk add curl FAILED (no egress to alpine repos)"
+    - curl -sSm10 -o /dev/null -w 'docker.io                  -> %{http_code}\n' https://registry-1.docker.io/v2/          || echo "docker.io                  -> UNREACHABLE"
+    - curl -sSm10 -o /dev/null -w 'quay.io                    -> %{http_code}\n' https://quay.io/v2/                       || echo "quay.io                    -> UNREACHABLE"
+    - curl -sSm10 -o /dev/null -w 'registry.access.redhat.com -> %{http_code}\n' https://registry.access.redhat.com/v2/    || echo "registry.access.redhat.com -> UNREACHABLE"
+    - curl -sSm10 -o /dev/null -w 'gitlab registry            -> %{http_code}\n' "https://${CI_REGISTRY}/v2/"              || echo "gitlab registry            -> UNREACHABLE"
+
+# 2) Can a runner actually build an image? (classic docker-in-docker). allow_failure so a missing
+#    dind/privileged runner doesn't hide the egress-probe result above.
+build-probe:
+  stage: probe
+  image: docker:24
+  services:
+    - docker:24-dind
+  allow_failure: true
+  script:
+    - docker version 2>&1 | sed -n '1,12p' || echo "no docker daemon"
+    - printf 'FROM alpine:3.20\nRUN echo built-inside-ci\n' > Dockerfile.probe
+    - docker build -t probe:test -f Dockerfile.probe . && echo "DOCKER BUILD: OK" || echo "DOCKER BUILD: FAILED"
