@@ -18,8 +18,8 @@ egress-probe:
     - echo "===== runner / context ====="
     - uname -a
     - sed -n '1,2p' /etc/os-release || true
-    - echo "runner        : ${CI_RUNNER_DESCRIPTION:-?}   tags: ${CI_RUNNER_TAGS:-?}"
-    - echo "gitlab registry: ${CI_REGISTRY:-?}   image base: ${CI_REGISTRY_IMAGE:-?}"
+    - echo "runner=${CI_RUNNER_DESCRIPTION:-?} tags=${CI_RUNNER_TAGS:-?}"
+    - echo "gitlab_registry=${CI_REGISTRY:-?} image_base=${CI_REGISTRY_IMAGE:-?}"
     - echo "===== can we install tools / reach registries? ====="
     - apk add --no-cache curl >/dev/null 2>&1 && echo "apk add curl OK (alpine repo reachable)" || echo "apk add curl FAILED (no egress to alpine repos)"
     - curl -sSm10 -o /dev/null -w 'docker.io                  -> %{http_code}\n' https://registry-1.docker.io/v2/          || echo "docker.io                  -> UNREACHABLE"
@@ -38,4 +38,4 @@ build-probe:
   script:
     - docker version 2>&1 | sed -n '1,12p' || echo "no docker daemon"
     - printf 'FROM alpine:3.20\nRUN echo built-inside-ci\n' > Dockerfile.probe
-    - docker build -t probe:test -f Dockerfile.probe . && echo "DOCKER BUILD: OK" || echo "DOCKER BUILD: FAILED"
+    - docker build -t probe:test -f Dockerfile.probe . && echo "DOCKER_BUILD=OK" || echo "DOCKER_BUILD=FAILED"
