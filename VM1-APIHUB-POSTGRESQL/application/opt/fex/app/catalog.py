@@ -41,6 +41,10 @@ STORAGE_PATH = os.getenv("STARFISH_STORAGE_PATH", "/api/v1/storage")
 VERIFY_SSL   = os.getenv("STARFISH_VERIFY_SSL", "true").strip().lower() not in ("0", "false", "no", "off")
 LOCAL_ROOT   = os.getenv("STARFISH_LOCAL_ROOT", "").rstrip("/")
 VOLUMES      = _parse_volumes(os.getenv("STARFISH_VOLUMES", ""))
+# StarFish REST auth. The API token (format `sf-api-v2:<key>:<secret>`) is a bearer credential.
+# Sent only when set, so dev (starfish-mock, no token) behaves exactly as before.
+TOKEN        = os.getenv("STARFISH_TOKEN", "").strip()
+_AUTH_HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
 
 
 def enabled() -> bool:
@@ -76,7 +80,7 @@ async def browse(vol: str, subpath: str) -> list:
     url = STORAGE_PATH.rstrip("/") + "/" + quote(vol)
     if subpath:
         url += "/" + "/".join(quote(p) for p in subpath.split("/"))
-    async with httpx.AsyncClient(base_url=API_URL, timeout=15.0, verify=VERIFY_SSL) as c:
+    async with httpx.AsyncClient(base_url=API_URL, timeout=15.0, verify=VERIFY_SSL, headers=_AUTH_HEADERS) as c:
         resp = await c.get(url)
     resp.raise_for_status()
     data = resp.json()
