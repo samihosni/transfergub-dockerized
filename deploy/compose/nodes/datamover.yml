@@ -1,0 +1,87 @@
+name: fex
+
+# ── deploy/ DATAMOVER-NODE stack (fxd003/4) — per-VM split, Phase C (downloads) ─
+# HA pair, identical on both nodes (F5 VIP .209 fronts them later). Serves downloads: datamover-nginx
+# proxies /read,/tar,/archive to a CO-LOCATED storage-broker that setuid-reads the REAL Lustre (read-only)
+# AS the link's recipient, so the kernel enforces that user's ACL (Amt-02: enforce, never grant). The
+# broker resolves AD identity through the HOST's SSSD (sockets bind-mounted; nodes are AD-joined). The only
+# cross-host upstream is apihub-nginx (verify-link / verify-upload on fxa003) — handled by the patched conf's
+# `apihub_edge` upstream + extra_hosts (nginx's request-time var-resolver can't reach a cross-host name).
+# Uploads/quarantine are deferred (Lustre is read-only — writable storage is still TBD).
+
+networks:
+  fexdm:            # broker + datamover-nginx; datamover-nginx also egresses to apihub-nginx on fxa003
+
+services:
+
+  # Setuid reader, co-located with Lustre. Streams file bytes AS the recipient (kernel-enforced ACL).
+  storage-broker:
+    image: localhost/fex/storage-broker:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - "no-new-privileges:true"
+      # SELinux is enforcing on the fleet; a confined container_t can't read the host's SSSD cache/sockets
+      # (sssd_public_t) or the Lustre labels — and we must NOT relabel those host paths (no :z). Run the
+      # broker unconfined so getpwnam(host SSSD) + the setuid Lustre reads work. Trade-off: no SELinux
+      # confinement on this (already root+SETUID) container — a tighter custom policy module is the
+      # hardening follow-up. It stays cap-dropped, no-new-privileges, internal-net, behind datamover-nginx.
+      - "label=disable"
+    environment:
+      STORAGE_BROKER_PORT: "9002"
+      # The REAL Lustre mount roots (read-only), named by their StarFish VOLUME (fz21, fz2aw) — the
+      # catalog emits paths as /<volume>/<rel>, so the container paths must match the volume names.
+      FEX_STORAGE_BROKER_MOUNTS: "/fz21,/fz2aw"
+      FEX_STORAGE_BROKER_SECRET: ${FEX_STORAGE_BROKER_SECRET:?set in .env}
+      STORAGE_BROKER_MIN_UID: ${STORAGE_BROKER_MIN_UID:-1000}
+      FEX_ARCHIVE_SMALL_MAX: ${FEX_ARCHIVE_SMALL_MAX:-2147483648}
+      FEX_ARCHIVE_MEDIUM_MAX: ${FEX_ARCHIVE_MEDIUM_MAX:-53687091200}
+    volumes:
+      # Real Lustre, read-only. NO :z — never relabel host Lustre/SSSD, it would break their SELinux contexts.
+      # Mapped to the StarFish VOLUME names: host /fz21 → /fz21 (fz21), host /output_hub → /fz2aw (fz2aw),
+      # so the broker finds the catalog's /<volume>/<rel> paths. Add more volumes here as they're mounted.
+      - /fz21:/fz21:ro
+      - /output_hub:/fz2aw:ro
+      # Host SSSD sockets + mmap cache → getpwnam/getgrouplist resolve real AD users (nsswitch = sss files).
+      - /var/lib/sss/pipes:/var/lib/sss/pipes
+      - /var/lib/sss/mc:/var/lib/sss/mc:ro
+    networks: [fexdm]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:9002/healthz',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 8s
+
+  # TLS download edge. Proxies to the local broker; verify-link/verify-upload go cross-host to apihub-nginx.
+  datamover-nginx:
+    image: localhost/fex/datamover-nginx:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/datamover:/etc/nginx/ssl:ro,z
+      # Patched conf: apihub-nginx routed via a load-time `apihub_edge` upstream (see the stack role).
+      - ./datamover-nginx/fex-datamover.conf:/etc/nginx/conf.d/fex-datamover.conf:ro,z
+    ports:
+      # Published on :8443 to match the datamover cert AND the frontends' `datamover-nginx:8443` upstream.
+      - "${FEX_NODE_IP:-127.0.0.1}:8443:8443"
+    extra_hosts:
+      - "apihub-nginx:${FEX_APIHUB_IP}"    # resolved by the apihub_edge upstream at config load
+    networks: [fexdm]
+    depends_on:
+      storage-broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/nginx-health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

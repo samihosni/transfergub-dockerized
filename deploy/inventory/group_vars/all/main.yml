@@ -1,0 +1,18 @@
+# Non-secret fleet-wide variables shared by every role.
+fex_domain: int.oden2.com
+
+# Where the airgap artifacts are pre-staged on each VM (by hand, out of band).
+#   {{ fex_install_dir }}/rpms   -> the createrepo_c dnf repo (podman + podman-compose + git closure)
+#   {{ fex_install_dir }}/images -> the 17 image tarballs (consumed by a later image-load role)
+fex_install_dir: /opt/fex-install
+fex_rpm_repo_dir: "{{ fex_install_dir }}/rpms"
+
+# ── Per-VM split: service locations for cross-host wiring ────────────────────
+# Where each shared service actually runs, so composes on other nodes can target it (DSN retarget,
+# extra_hosts, nginx upstreams). Internal-open network — reachable from the internal fleet.
+fex_postgres_ip: "10.72.195.200"     # fxm003 (internal_frontend node) — apihub's POSTGRES_DSN targets this
+fex_apihub_ip: "10.72.195.196"       # fxa003 — frontends/datamover proxy to apihub-nginx here (Phase B/C)
+fex_datamover_ip: "10.72.195.207"    # fxd003 for now; switch to the F5 VIP 10.72.195.209 once it's live
+
+# Connection secrets (ansible_password / ansible_become_password) live in the gitignored
+# secrets.yml alongside this file — see deploy/README.md.

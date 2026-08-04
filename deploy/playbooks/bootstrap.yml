@@ -1,0 +1,9 @@
+---
+# Step 1 of the FEX fleet deploy: install + verify Podman and podman-compose on all 5 VMs
+# from the pre-staged airgap repo. Run from the deploy/ directory:
+#     ansible-playbook playbooks/bootstrap.yml
+- name: Bootstrap Podman + compose on the FEX fleet
+  hosts: all
+  gather_facts: true
+  roles:
+    - podman

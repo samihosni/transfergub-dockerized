@@ -1,0 +1,37 @@
+# Where the airgap image tarballs are pre-staged on each VM (alongside rpms/).
+fex_install_dir: /opt/fex-install
+fex_images_dir: "{{ fex_install_dir }}/images"
+
+# Tag the app images were built with on the collector (collect.sh default: "airgap").
+fex_image_tag: airgap
+
+# The 11 app images (localhost/fex/<svc>:<tag>) and the 6 runtime images, exactly as
+# collect.sh builds/pulls and saves them. Used to verify the load and to stay idempotent.
+fex_app_images:
+  - apihub
+  - apihub-nginx
+  - datamover-nginx
+  - frontend-internal
+  - frontend-external
+  - storage-broker
+  - webdav-auth
+  - sftp-gateway
+  - openldap
+  - starfish-mock
+  - nfs-seed
+
+fex_runtime_images:
+  - docker.io/library/postgres:16-alpine
+  - docker.io/clamav/clamav:1.5.3
+  - quay.io/keycloak/keycloak:26.0
+  - docker.io/prom/prometheus:v2.54.1
+  - docker.io/grafana/grafana:11.2.0
+  - docker.io/library/alpine:3.20
+
+# Full expected image references = localhost/fex/<svc>:<tag> for each app image, + runtime images.
+fex_expected_images: >-
+  {{ (fex_app_images
+        | map('regex_replace', '^', 'localhost/fex/')
+        | map('regex_replace', '$', ':' ~ fex_image_tag)
+        | list)
+     + fex_runtime_images }}

@@ -1,0 +1,56 @@
+name: fex
+
+# ── deploy/ INTERNAL-FRONTEND-NODE stack (fxm003) — per-VM split ─────────────
+# Phase A: production PostgreSQL, moved off the apihub node. Published on the node's internal IP so the
+# apihub tier on fxa003 reaches it across the internal-open network (apihub's DSN targets FEX_POSTGRES_IP).
+# Phase B adds frontend-internal here (nginx SPA + reverse proxy to apihub-nginx/datamover-nginx).
+
+volumes:
+  pgdata:
+
+services:
+
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fex_api}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-fexdb}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro,z   # 01-schema, 02-txhub-shares, 03-organizations
+    ports:
+      # Bind to the node's internal IP (not 0.0.0.0) — only the internal fleet should reach the DB, and
+      # the admin/RDA path is SSH-only anyway. apihub on fxa003 connects here via FEX_POSTGRES_IP:5432.
+      - "${FEX_NODE_IP:-127.0.0.1}:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fex_api} -d ${POSTGRES_DB:-fexdb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── Internal portal (nginx: static SPA + reverse proxy to the apihub/datamover edges) ──
+  frontend-internal:
+    image: localhost/fex/frontend-internal:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/frontend-internal:/etc/nginx/ssl:ro,z
+    ports:
+      - "${FEX_BIND_ADDR:-127.0.0.1}:${FEX_INTERNAL_PORT:-9443}:8443"
+    # Cross-host upstreams: the conf verifies the upstream cert against the SNI names apihub-nginx /
+    # datamover-nginx (proxy_ssl_name), so KEEP the names and map them to the right node IPs. apihub-nginx
+    # is on fxa003; datamover-nginx points at its Phase-C home (fxd) — until datamover deploys there the
+    # download routes 502 (downloads need Lustre anyway). No depends_on — upstreams live on other hosts.
+    extra_hosts:
+      - "apihub-nginx:${FEX_APIHUB_IP}"
+      - "datamover-nginx:${FEX_DATAMOVER_IP}"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/login.html || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

@@ -1,0 +1,10 @@
+---
+# Stage + bring up the deploy-owned single-node compose stack (currently the IdP slice:
+# OpenLDAP + Keycloak). Requires podman + images already in place (bootstrap.yml, images.yml).
+# Run from the deploy/ directory:
+#     ansible-playbook playbooks/stack.yml
+- name: Deploy the single-node stack
+  hosts: all
+  gather_facts: false
+  roles:
+    - stack

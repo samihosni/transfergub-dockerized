@@ -1,0 +1,205 @@
+---
+# Host-aware bring-up: stage the per-node compose (compose/nodes/<fex_node_role>.yml) + only the assets
+# that node needs, render the .env, (apihub node only) render the Keycloak realm jq-free, then bring the
+# node up with rootful podman-compose. Requires the podman + images roles first (bootstrap.yml, images.yml).
+#
+# Deploy ORDER matters for cross-host deps: bring up the internal_frontend node (Postgres) BEFORE the
+# apihub node, so apihub finds the DB. Use --limit to sequence, e.g.:
+#     ansible-playbook playbooks/stack.yml --limit internal_frontend
+#     ansible-playbook playbooks/stack.yml --limit apihub
+
+- name: Assert this host has a node role with a built compose file
+  ansible.builtin.assert:
+    that:
+      - fex_node_role is defined
+      - fex_node_ip is defined
+    fail_msg: >-
+      {{ inventory_hostname }} has no fex_node_role/fex_node_ip — set them on the host's group in
+      inventory/hosts.yml. (external_frontend/datamover composes arrive in Phases B/C.)
+
+- name: Confirm the per-node compose exists on the control node
+  ansible.builtin.stat:
+    path: "{{ fex_repo_root }}/deploy/compose/nodes/{{ fex_node_role }}.yml"
+  delegate_to: localhost
+  vars: { ansible_become: false }
+  register: fex_node_compose
+
+- name: Fail clearly if this node's compose isn't built yet
+  ansible.builtin.fail:
+    msg: >-
+      compose/nodes/{{ fex_node_role }}.yml doesn't exist yet — the {{ fex_node_role }} node isn't part of
+      this deploy phase. Run stack.yml with --limit for the built roles (apihub, internal_frontend).
+  when: not fex_node_compose.stat.exists
+
+- name: Create the runtime directory
+  ansible.builtin.file:
+    path: "{{ fex_runtime_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Stage the per-node compose file
+  ansible.builtin.copy:
+    src: "{{ fex_repo_root }}/deploy/compose/nodes/{{ fex_node_role }}.yml"
+    dest: "{{ fex_runtime_dir }}/docker-compose.yml"
+    mode: "0644"
+
+# ── internal_frontend node: Postgres init + frontend-internal TLS cert ───────
+- name: Stage internal_frontend assets (Postgres init + frontend cert)
+  when: fex_node_role == 'internal_frontend'
+  block:
+    - name: Create the postgres-init and cert dirs
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ fex_runtime_dir }}/postgres/init"
+        - "{{ fex_runtime_dir }}/certs/out"
+    - name: Copy the Postgres init SQL
+      ansible.builtin.copy:
+        src: "{{ fex_docker_dir }}/postgres/init/"
+        dest: "{{ fex_runtime_dir }}/postgres/init/"
+        mode: "0644"
+    - name: Stage the frontend-internal TLS cert (server + demo CA)
+      ansible.builtin.copy:
+        src: "{{ fex_docker_dir }}/certs/out/frontend-internal/"
+        dest: "{{ fex_runtime_dir }}/certs/out/frontend-internal/"
+        mode: "0644"
+
+# ── external_frontend node (DMZ): frontend-external TLS cert ─────────────────
+- name: Stage external_frontend assets (frontend cert)
+  when: fex_node_role == 'external_frontend'
+  block:
+    - name: Create the cert dir
+      ansible.builtin.file:
+        path: "{{ fex_runtime_dir }}/certs/out"
+        state: directory
+        mode: "0755"
+    - name: Stage the frontend-external TLS cert (server + demo CA)
+      ansible.builtin.copy:
+        src: "{{ fex_docker_dir }}/certs/out/frontend-external/"
+        dest: "{{ fex_runtime_dir }}/certs/out/frontend-external/"
+        mode: "0644"
+
+# ── datamover node (fxd003/4): cert + patched nginx conf ────────────────────
+# The image conf proxies verify-link/verify-upload to apihub-nginx with a request-time resolver (variable
+# proxy_pass), which can't reach a cross-host name. We re-stage the conf and rewrite those to a load-time
+# `apihub_edge` upstream (resolved once via the container's extra_hosts). The local storage-broker upstream
+# is left untouched — it's on this node's compose network, so podman DNS resolves it.
+- name: Stage datamover assets (cert + patched conf)
+  when: fex_node_role == 'datamover'
+  block:
+    - name: Create the cert and conf dirs
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ fex_runtime_dir }}/certs/out"
+        - "{{ fex_runtime_dir }}/datamover-nginx"
+    - name: Stage the datamover TLS cert (server + demo CA)
+      ansible.builtin.copy:
+        src: "{{ fex_docker_dir }}/certs/out/datamover/"
+        dest: "{{ fex_runtime_dir }}/certs/out/datamover/"
+        mode: "0644"
+    - name: Stage the datamover nginx conf (re-copied pristine each run, then patched below)
+      ansible.builtin.copy:
+        src: "{{ fex_docker_dir }}/datamover-nginx/fex-datamover.conf"
+        dest: "{{ fex_runtime_dir }}/datamover-nginx/fex-datamover.conf"
+        mode: "0644"
+    - name: "Patch conf: route apihub-nginx through the load-time apihub_edge upstream"
+      ansible.builtin.replace:
+        path: "{{ fex_runtime_dir }}/datamover-nginx/fex-datamover.conf"
+        regexp: 'apihub-nginx:8443'
+        replace: 'apihub_edge'
+    - name: "Patch conf: define the apihub_edge upstream (resolves apihub-nginx via extra_hosts at load)"
+      ansible.builtin.blockinfile:
+        path: "{{ fex_runtime_dir }}/datamover-nginx/fex-datamover.conf"
+        insertbefore: BOF
+        marker: "# {mark} FEX deploy: cross-host apihub upstream"
+        block: |
+          upstream apihub_edge {
+              server apihub-nginx:8443;
+          }
+
+# ── apihub node: TLS certs + Keycloak realm ─────────────────────────────────
+- name: Stage certs + render the realm (apihub node)
+  when: fex_node_role == 'apihub'
+  block:
+    - name: Create the cert/realm dirs
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ fex_runtime_dir }}/certs/out"
+        - "{{ fex_runtime_dir }}/keycloak-import"
+
+    - name: Stage OpenLDAP StartTLS certs
+      # 0644 so slapd can read them whatever user it runs as inside the container (rootful Podman keeps
+      # host root:root ownership on bind mounts). Fine here — throwaway demo certs.
+      ansible.builtin.copy:
+        src: "{{ fex_docker_dir }}/certs/out/openldap/"
+        dest: "{{ fex_runtime_dir }}/certs/out/openldap/"
+        mode: "0644"
+
+    - name: Stage the per-service TLS certs (apihub-nginx, datamover-nginx, frontends)
+      ansible.builtin.copy:
+        src: "{{ fex_docker_dir }}/certs/out/{{ item }}/"
+        dest: "{{ fex_runtime_dir }}/certs/out/{{ item }}/"
+        mode: "0644"
+      loop:
+        - apihub
+        - datamover
+        - frontend-internal
+        - frontend-external
+
+    - name: Stage the demo CA cert
+      ansible.builtin.copy:
+        src: "{{ fex_docker_dir }}/certs/out/ca.crt"
+        dest: "{{ fex_runtime_dir }}/certs/out/ca.crt"
+        mode: "0644"
+
+    - name: Stage the realm template and the jq-free render script
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: "{{ fex_docker_dir }}/keycloak/realm-fex.json.tmpl", dest: "{{ fex_runtime_dir }}/realm-fex.json.tmpl", mode: "0644" }
+        - { src: "render-realm.sh", dest: "{{ fex_runtime_dir }}/render-realm.sh", mode: "0755" }
+
+    - name: Render the Keycloak realm on the host (jq-free)
+      ansible.builtin.command:
+        cmd: "{{ fex_runtime_dir }}/render-realm.sh {{ fex_runtime_dir }}/realm-fex.json.tmpl {{ fex_runtime_dir }}/keycloak-import/realm-fex.json"
+      environment:
+        AD_DOMAIN: "{{ fex_ad_domain }}"
+        LDAP_READONLY_PASSWORD: "{{ fex_ldap_readonly_password }}"
+        OAUTH_CLIENT_SECRET: "{{ fex_oauth_client_secret }}"
+        LDAP_USER_PASSWORD: "{{ fex_ldap_user_password }}"
+        PUBLIC_HOST: "{{ fex_public_host }}"          # rewrite realm redirect origins to the browse host
+        INTERNAL_PORT: "{{ fex_internal_port }}"
+        EXTERNAL_PORT: "{{ fex_external_port }}"
+      changed_when: false
+
+# ── all nodes: .env + bring-up ──────────────────────────────────────────────
+- name: Render the .env
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ fex_runtime_dir }}/.env"
+    mode: "0600"
+
+- name: Bring the node up (rootful podman-compose)
+  # --remove-orphans cleans up containers no longer in this node's compose — e.g. the frontends/Postgres
+  # left behind on fxa003 as services relocate across the split. Keeps each node to exactly its services.
+  ansible.builtin.command:
+    cmd: podman-compose up -d --remove-orphans
+    chdir: "{{ fex_runtime_dir }}"
+  environment:
+    FEX_IMAGE_TAG: "{{ fex_image_tag }}"
+  register: fex_compose_up
+  changed_when: true
+
+- name: Show the bring-up output
+  ansible.builtin.debug:
+    var: fex_compose_up.stdout_lines

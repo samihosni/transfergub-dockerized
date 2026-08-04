@@ -1,0 +1,9 @@
+# Never commit connection or app secrets — even Ansible-Vault files stay local here.
+inventory/group_vars/*/secrets.yml
+inventory/group_vars/*/app-secrets.yml
+secrets.yml
+app-secrets.yml
+.vault-pass
+.vault_pass
+# Ansible run artifacts
+*.retry

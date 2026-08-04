@@ -1,0 +1,14 @@
+---
+# Push the offline bundle (deploy/collector/{images,rpms}) to /opt/fex-install on every target.
+# Run this BEFORE bootstrap.yml (podman) and images.yml — they consume what this stages.
+#     ansible-playbook playbooks/stage.yml
+- name: Stage the offline bundle to the targets
+  hosts: all
+  gather_facts: false
+  # One host at a time: the ~1.3 GB rsync rides the single jumphost, and parallel rsyncs stampede it
+  # (fresh jump sessions collide on the SOCKS -D port + can't reuse a -N control-master). Serializing
+  # keeps one connection through the jump at a time — robust even when the tunnel is flaky. Other
+  # playbooks (bootstrap/images) stay parallel; only bulk transfer needs this.
+  serial: 1
+  roles:
+    - stage

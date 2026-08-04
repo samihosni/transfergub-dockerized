@@ -1,0 +1,88 @@
+---
+# Install + verify Podman and the compose provider on an airgapped RHEL 9.6 host,
+# from the pre-staged file:// dnf repo. Idempotent.
+
+- name: Assert supported OS (RHEL/Rocky 9, x86_64)
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == "RedHat"
+      - ansible_facts['distribution_major_version'] == "9"
+      - ansible_facts['architecture'] == "x86_64"
+    fail_msg: >-
+      Unsupported host: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+      ({{ ansible_facts['architecture'] }}). This bootstrap targets RHEL/Rocky 9 x86_64.
+    success_msg: "{{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }} ({{ ansible_facts['architecture'] }}) — supported."
+
+- name: Check that the airgap RPM repo has been pre-staged
+  ansible.builtin.stat:
+    path: "{{ fex_rpm_repo_dir }}/repodata/repomd.xml"
+  register: fex_repomd
+
+- name: Fail with guidance if the RPM repo is missing
+  ansible.builtin.fail:
+    msg: >-
+      No dnf metadata at {{ fex_rpm_repo_dir }}/repodata/repomd.xml. Pre-stage the airgap
+      artifacts on this host first: copy the bundle's rpms/ (and images/) from deploy/collector/ to
+      {{ fex_install_dir }}/ so {{ fex_rpm_repo_dir }} holds the createrepo_c repo.
+  when: not fex_repomd.stat.exists
+
+- name: Write the airgap dnf repo file
+  ansible.builtin.template:
+    src: fex-airgap.repo.j2
+    dest: "/etc/yum.repos.d/{{ fex_airgap_repo_name }}.repo"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Stop the RHSM cert daemon so it can't hold the dnf lock (airgapped host)
+  # rhsmcertd periodically spawns rhsmcertd-worker, which stalls reaching Red Hat's CDN and can
+  # hold the rpm/dnf lock. Stopping the service kills the worker too (same cgroup).
+  ansible.builtin.systemd:
+    name: rhsmcertd
+    state: stopped
+  failed_when: false   # absent on non-RHEL / unsubscribed hosts — harmless
+
+- name: Clear stale dnf metadata so a re-staged repo is re-read (avoids checksum mismatch)
+  # The repo id/baseurl are constant, so dnf reuses cached metadata even after rpms/ is
+  # replaced on disk — then validates new packages against old checksums and fails. Force a
+  # fresh read. --disableplugin keeps the airgapped RHSM plugin from stalling on the CDN.
+  ansible.builtin.command: dnf clean all --disableplugin=subscription-manager,product-id
+  changed_when: false
+
+- name: Install Podman + compose provider from the airgap repo only
+  ansible.builtin.dnf:
+    name: "{{ fex_podman_packages }}"
+    state: present
+    # Resolve strictly against the vendored repo — the box has no internet repos.
+    disablerepo: "*"
+    enablerepo: "{{ fex_airgap_repo_name }}"
+    disable_gpg_check: true
+    # On a subscribed-but-airgapped RHEL host the subscription-manager dnf plugin hangs
+    # trying to reach Red Hat's CDN as root. Disable it (and product-id) for this transaction.
+    disable_plugin:
+      - subscription-manager
+      - product-id
+
+- name: Verify podman is runnable
+  ansible.builtin.command: podman --version
+  register: fex_podman_version
+  changed_when: false
+
+- name: Verify podman-compose is runnable
+  ansible.builtin.command: podman-compose --version
+  register: fex_podman_compose_version
+  changed_when: false
+
+- name: Assert both binaries reported a version
+  ansible.builtin.assert:
+    that:
+      - fex_podman_version.rc == 0
+      - fex_podman_compose_version.rc == 0
+    fail_msg: "podman or podman-compose did not run — check the install output above."
+
+- name: Show installed versions
+  ansible.builtin.debug:
+    msg:
+      - "podman: {{ fex_podman_version.stdout }}"
+      # podman-compose --version prints several lines (incl. the podman version); pick its own line.
+      - "podman-compose: {{ fex_podman_compose_version.stdout_lines | select('search', 'podman-compose version') | list | first | default(fex_podman_compose_version.stdout_lines | first) }}"

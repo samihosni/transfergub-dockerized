@@ -1,0 +1,13 @@
+# Defaults for the podman bootstrap role. Overridable in inventory/group_vars.
+fex_install_dir: /opt/fex-install
+fex_rpm_repo_dir: "{{ fex_install_dir }}/rpms"
+
+# Name of the local file:// dnf repo written to /etc/yum.repos.d/.
+fex_airgap_repo_name: fex-airgap
+
+# The container runtime + compose provider to install from the airgap repo.
+# podman-compose is the EPEL Python tool vendored by deploy/collector/collect.sh.
+fex_podman_packages:
+  - podman
+  - podman-compose
+  - git

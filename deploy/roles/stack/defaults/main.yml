@@ -1,0 +1,43 @@
+# Runtime location on the host for the deploy-owned compose stack (separate from
+# /opt/fex-install, which holds the airgap artifacts).
+fex_runtime_dir: /opt/fex
+fex_image_tag: airgap
+
+# Repo paths. config/keycloak/certs are sourced from docker/ — we're deploying the dev IdP
+# as-is for now, so there's no point duplicating those into deploy/.
+fex_repo_root: "{{ playbook_dir }}/../.."
+fex_docker_dir: "{{ fex_repo_root }}/docker"
+# Per-node compose lives in deploy/compose/nodes/<fex_node_role>.yml — the role selects by node role.
+# (The old single-node compose/single-node/docker-compose.yml is kept for reference only.)
+
+# Non-secret app settings. Secrets live in inventory/group_vars/all/app-secrets.yml.
+fex_postgres_user: fex_api
+fex_postgres_db: fexdb
+fex_ad_domain: int.oden2.com
+fex_ldap_org: FEX
+fex_keycloak_admin: admin
+fex_oauth_client_id: fex-apihub
+fex_keycloak_port: 8080
+fex_ldap_port: 1389
+
+# Public browse target — where you reach the stack from your browser (via the SOCKS proxy).
+# Bare IP for now (se01fz99fxa003.int.oden2.com doesn't resolve). Drives the port bind, the
+# OAuth/Keycloak URLs, and the realm redirect URIs so login works end-to-end at this address.
+fex_public_host: "10.72.195.196"
+fex_bind_addr: "0.0.0.0"          # publish the portal/keycloak ports on all interfaces (was loopback)
+fex_internal_port: 9443
+fex_external_port: 9444
+fex_datamover_port: 9445
+fex_metrics_port: 9100
+
+# Real StarFish catalog (non-secret bits; the token is in app-secrets.yml).
+fex_starfish_api_url: "https://starfish.int.oden2.com"
+fex_starfish_verify_ssl: "false"                       # self-signed internal endpoint
+# Only the volumes actually mounted on the datamover nodes are downloadable. Currently fz21 (/fz21) and
+# fz2aw (host /output_hub → container /fz2aw). Add fz24/fz22b/fz2bw here + mount them on fxd when available.
+fex_starfish_volumes: "fz21,fz2aw"
+
+# Real Lustre wiring (prod). Volume-named roots the datamover broker serves; lister-root EMPTY so
+# verify-link passes the catalog's /<volume>/<rel> path straight through (no /mnt/remote_tmp dev remap).
+fex_lustre_mounts: "/fz21,/fz2aw"
+fex_lustre_lister_root: ""

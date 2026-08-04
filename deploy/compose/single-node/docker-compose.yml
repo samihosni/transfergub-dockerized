@@ -1,0 +1,299 @@
+name: fex
+
+# ── deploy/ single-node stack (fxa003), built up incrementally ───────────────
+# Deploy-owned (NOT docker/'s dev compose): every service runs from a pre-LOADED image
+# (image: + pull_policy: never — nothing builds or pulls on the airgapped host), and host
+# bind mounts carry :z so SELinux lets rootful Podman read them.
+#
+# Growing incrementally. So far: PostgreSQL + the dev IdP (OpenLDAP + Keycloak) + the apihub tier
+# (apihub + apihub-nginx + the setuid storage-broker). The catalog uses REAL StarFish (no mock).
+# NFS is foregone for now, and the broker mounts an EMPTY `lustre` volume — a real Lustre bind-mount
+# lands later. Now includes the frontends (internal :9443 / external :9444, loopback) + datamover-nginx
+# (:9445). WebDAV (webdav-auth) is deferred, so /dav/ 502s until it's added.
+#
+# NOTE: the dev stack's config-render container renders the Keycloak realm with `apk add jq`,
+# which needs internet — so it can't run airgapped. Instead the `stack` role pre-renders the
+# realm on the host with python3 (jq-free) and drops it in ./keycloak-import, which Keycloak
+# imports directly. So there is no config-render service here.
+#
+# The `stack` role stages next to this file on the host (see deploy/roles/stack):
+#   ./postgres/init                             (DB schema init scripts)
+#   ./certs/out/openldap  ./certs/out/apihub  ./certs/out/ca.crt   (TLS material)
+#   ./keycloak-import/realm-fex.json            (pre-rendered realm)
+#   .env                                        (Postgres/LDAP/Keycloak/OAuth/StarFish secrets)
+# then runs: podman-compose up -d  (from this dir, so .env is read)
+
+networks:
+  fexnet:        # data plane (postgres, apihub, apihub-nginx)
+  fexauth:       # IdP side (keycloak + openldap)
+  fexinternal:   # header-trusting daemons (storage-broker); reachable only internally
+    internal: true
+
+volumes:
+  pgdata:
+  ldapdata:
+  ldapconfig:
+  lustre:        # empty until a real Lustre mount lands; the setuid broker mounts it at /mnt/remote_tmp
+
+services:
+
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fex_api}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-fexdb}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro,z   # 01-schema, 02-txhub-shares, 03-organizations
+    networks: [fexnet]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fex_api} -d ${POSTGRES_DB:-fexdb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  openldap:
+    image: localhost/fex/openldap:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      LDAP_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
+      LDAP_ORG: ${LDAP_ORG:-FEX}
+      LDAP_ADMIN_PASSWORD: ${LDAP_ADMIN_PASSWORD:?set in .env}
+      LDAP_READONLY_PASSWORD: ${LDAP_READONLY_PASSWORD:?set in .env}
+      LDAP_USER_PASSWORD: ${LDAP_USER_PASSWORD:-fexdemo}
+    volumes:
+      - ldapdata:/var/lib/ldap
+      - ldapconfig:/etc/ldap/slapd.d
+      - ./certs/out/openldap:/run/ldap-tls:ro,z   # StartTLS material (demo CA)
+    ports:
+      - "127.0.0.1:${FEX_LDAP_PORT:-1389}:389"
+    networks:
+      fexauth:
+        aliases: [openldap]
+    healthcheck:
+      test: ["CMD-SHELL", "ldapsearch -x -H ldap://127.0.0.1:389 -D \"cn=readonly,dc=int,dc=oden2,dc=com\" -w \"$$LDAP_READONLY_PASSWORD\" -b \"dc=int,dc=oden2,dc=com\" -s base dn >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    pull_policy: never
+    restart: unless-stopped
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set in .env}
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME: ${KC_HOSTNAME_URL:-http://localhost:8080}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - ./keycloak-import:/opt/keycloak/data/import:ro,z   # pre-rendered realm (stack role)
+    ports:
+      - "${FEX_BIND_ADDR:-127.0.0.1}:${FEX_KEYCLOAK_PORT:-8080}:8080"
+    networks:
+      fexauth:
+        aliases: [keycloak]
+    depends_on:
+      openldap:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /realms/fex/.well-known/openid-configuration HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q authorization_endpoint <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+  # ── Setuid directory lister (root; setuid()s to the caller so the KERNEL enforces ACLs).
+  #    Isolated internal plane only. Proves the security-critical broker under rootful Podman.
+  #    Mounts an EMPTY `lustre` volume for now — swap for a host bind-mount of real Lustre later. ──
+  storage-broker:
+    image: localhost/fex/storage-broker:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      STORAGE_BROKER_PORT: "9002"
+      FEX_STORAGE_BROKER_MOUNTS: ${LUSTRE_BASE:-/mnt/remote_tmp}   # NFS foregone; just Lustre (empty for now)
+      FEX_STORAGE_BROKER_SECRET: ${FEX_STORAGE_BROKER_SECRET:?set in .env}
+      STORAGE_BROKER_MIN_UID: ${STORAGE_BROKER_MIN_UID:-1000}
+      FEX_ARCHIVE_SMALL_MAX: ${FEX_ARCHIVE_SMALL_MAX:-2147483648}
+      FEX_ARCHIVE_MEDIUM_MAX: ${FEX_ARCHIVE_MEDIUM_MAX:-53687091200}
+      FEX_QUARANTINE_ROOT: ${FEX_QUARANTINE_ROOT:-/mnt/remote_tmp/txhub_quarantine}
+      FEX_CLAMAV_HOST: ${FEX_CLAMAV_HOST:-clamav}
+      FEX_CLAMAV_PORT: ${FEX_CLAMAV_PORT:-3310}
+    volumes:
+      - lustre:/mnt/remote_tmp
+    networks: [fexinternal]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:9002/healthz',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 8s
+
+  # ── apihub (FastAPI) + its TLS nginx ─────────────────────────────────────
+  apihub:
+    image: localhost/fex/apihub:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN: postgresql://${POSTGRES_USER:-fex_api}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fexdb}
+      SESSION_SECRET: ${SESSION_SECRET:?set in .env}
+      CSRF_SECRET: ${CSRF_SECRET:?set in .env}
+      SESSION_MIDDLEWARE_SECRET: ${SESSION_MIDDLEWARE_SECRET:?set in .env}
+      AD_DOMAIN: ${AD_DOMAIN:-int.oden2.com}
+      LUSTRE_BASE: /mnt/remote_tmp
+      DATAMOVER_BASE_URL: ${DATAMOVER_BASE_URL:-https://localhost:9445}
+      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-fex-apihub}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:?set in .env}
+      OAUTH_SCOPES: "openid profile email"
+      OAUTH_REDIRECT_URI: ${OAUTH_REDIRECT_URI:-https://localhost:9443/action/oauth/callback}
+      OAUTH_REDIRECT_URI_EXTERNAL: ${OAUTH_REDIRECT_URI_EXTERNAL:-https://localhost:9444/action/oauth/callback}
+      OAUTH_EXPECTED_ISSUER: ${OAUTH_EXPECTED_ISSUER:-http://localhost:8080/realms/fex}
+      OAUTH_AUTHORIZE_URL: ${OAUTH_AUTHORIZE_URL:-http://localhost:8080/realms/fex/protocol/openid-connect/auth}
+      # backchannel (container→keycloak) stays internal; KC_HOSTNAME_BACKCHANNEL_DYNAMIC keeps iss = KC_HOSTNAME
+      OAUTH_TOKEN_URL: http://keycloak:8080/realms/fex/protocol/openid-connect/token
+      OAUTH_JWKS_URL: http://keycloak:8080/realms/fex/protocol/openid-connect/certs
+      OAUTH_END_SESSION_URL: ${OAUTH_END_SESSION_URL:-http://localhost:8080/realms/fex/protocol/openid-connect/logout}
+      STORAGE_BROKER_URL: http://storage-broker:9002
+      FEX_STORAGE_BROKER_SECRET: ${FEX_STORAGE_BROKER_SECRET:?set in .env}
+      FEX_TXHUB_REAP_INTERVAL_S: ${FEX_TXHUB_REAP_INTERVAL_S:-300}
+      FEX_SHARE_REQUESTS_ENABLED: ${FEX_SHARE_REQUESTS_ENABLED:-false}
+      FEX_APP_PASSWORDS_ENABLED: ${FEX_APP_PASSWORDS_ENABLED:-false}
+      FEX_NFS_MOUNTS: ${FEX_NFS_MOUNTS:-}                          # NFS foregone → no /home,/shared roots
+      FEX_LUSTRE_MOUNTS: ${FEX_LUSTRE_MOUNTS:-/mnt/remote_tmp}
+      FEX_INCOMING_QUOTA_DEFAULT_BYTES: ${FEX_INCOMING_QUOTA_DEFAULT_BYTES:-0}
+      FEX_MAX_UPLOAD_BYTES: ${FEX_MAX_UPLOAD_BYTES:-2147483648}
+      FEX_MAX_PENDING_PER_USER: ${FEX_MAX_PENDING_PER_USER:-25}
+      FEX_QUARANTINE_TTL_DAYS: ${FEX_QUARANTINE_TTL_DAYS:-14}
+      FEX_CATALOG_BACKEND: starfish
+      STARFISH_API_URL: ${STARFISH_API_URL:-}
+      STARFISH_VERIFY_SSL: ${STARFISH_VERIFY_SSL:-false}
+      STARFISH_QUERY_BY: username
+      STARFISH_VOLUMES: ${STARFISH_VOLUMES:-fz21,fz24,fz22b,fz2aw,fz2bw}
+      STARFISH_TOKEN: ${STARFISH_TOKEN:-}                          # parked until catalog.py sends Bearer
+      PROMETHEUS_MULTIPROC_DIR: /tmp/fex-metrics
+    ports:
+      - "127.0.0.1:${FEX_METRICS_PORT:-9100}:9100"
+    networks: [fexnet, fexauth, fexinternal]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      storage-broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8444/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  apihub-nginx:
+    image: localhost/fex/apihub-nginx:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/apihub:/etc/nginx/ssl:ro,z
+    networks:
+      fexnet:
+        aliases: [apihub-nginx, se01fz99fxa003.int.oden2.com]
+    depends_on:
+      apihub:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── datamover: nginx edge in front of the setuid broker (download + WebDAV). WebDAV (/dav/)
+  #    needs webdav-auth, which we haven't added yet — those requests 502 until it lands; HTTPS
+  #    downloads work now. Mounts the (empty) lustre volume read-only. ──
+  datamover-nginx:
+    image: localhost/fex/datamover-nginx:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/datamover:/etc/nginx/ssl:ro,z
+      - lustre:/mnt/remote_tmp:ro
+    ports:
+      - "${FEX_BIND_ADDR:-127.0.0.1}:${FEX_DATAMOVER_PORT:-9445}:8443"
+    networks:
+      fexnet:
+        aliases: [datamover-nginx, fex-datamover.int.oden2.com]
+      fexinternal:
+    depends_on:
+      apihub-nginx:
+        condition: service_healthy
+      storage-broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/nginx-health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── Frontends (nginx: static SPA + reverse proxy). Loopback-bound for now — SSH-tunnel to
+  #    reach them, or we bind the VM IP + open firewalld as a later step. ──
+  frontend-internal:
+    image: localhost/fex/frontend-internal:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/frontend-internal:/etc/nginx/ssl:ro,z
+    ports:
+      - "${FEX_BIND_ADDR:-127.0.0.1}:${FEX_INTERNAL_PORT:-9443}:8443"
+    networks: [fexnet]
+    depends_on:
+      apihub-nginx:
+        condition: service_healthy
+      datamover-nginx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/login.html || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend-external:
+    image: localhost/fex/frontend-external:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/frontend-external:/etc/nginx/ssl:ro,z
+    ports:
+      - "${FEX_BIND_ADDR:-127.0.0.1}:${FEX_EXTERNAL_PORT:-9444}:8443"
+    networks: [fexnet]
+    depends_on:
+      apihub-nginx:
+        condition: service_healthy
+      datamover-nginx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/login.html || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

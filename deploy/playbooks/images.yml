@@ -1,0 +1,9 @@
+---
+# Load the pre-staged container images into Podman on the fleet. Requires the podman role
+# to have run first (bootstrap.yml). Run from the deploy/ directory:
+#     ansible-playbook playbooks/images.yml
+- name: Load container images into Podman on the FEX fleet
+  hosts: all
+  gather_facts: false
+  roles:
+    - images

@@ -1,0 +1,66 @@
+---
+# Load the pre-staged container image tarballs into (rootful) Podman. Idempotent equivalent of
+# docker/airgap/load.sh. Kept cheap over the jumphost: the presence check and the verify each run
+# as ONE server-side shell pass (not one SSH round-trip per image), and the load runs only when
+# something is actually missing — so a converged re-run is a handful of commands and changes nothing.
+
+- name: Check the image tarballs are pre-staged
+  ansible.builtin.stat:
+    path: "{{ fex_images_dir }}"
+  register: fex_images_dir_stat
+
+- name: Fail with guidance if the images dir is missing
+  ansible.builtin.fail:
+    msg: >-
+      No images dir at {{ fex_images_dir }}. Pre-stage the airgap image tarballs there
+      (copy docker/airgap/images/ to {{ fex_install_dir }}/images).
+  when: not fex_images_dir_stat.stat.exists
+
+- name: Find the staged image tarballs
+  ansible.builtin.find:
+    paths: "{{ fex_images_dir }}"
+    patterns: "*.tar.gz"
+  register: fex_image_tarballs
+
+- name: Fail if no tarballs were staged
+  ansible.builtin.fail:
+    msg: "No *.tar.gz under {{ fex_images_dir }} — nothing to load."
+  when: fex_image_tarballs.matched == 0
+
+- name: Determine which expected images are missing (one server-side pass)
+  ansible.builtin.shell: |
+    missing=
+    for ref in {{ fex_expected_images | map('quote') | join(' ') }}; do
+      podman image exists "$ref" || missing="$missing $ref"
+    done
+    printf '%s' "$missing"
+  register: fex_missing_out
+  changed_when: false
+
+- name: Record the missing set
+  ansible.builtin.set_fact:
+    fex_missing_images: "{{ fex_missing_out.stdout.split() }}"
+
+- name: Load the image tarballs into Podman
+  # Runs only when something is missing → a converged re-run skips this entirely. podman load
+  # auto-decompresses .tar.gz; reloading an already-present image is a cheap no-op.
+  ansible.builtin.command: "podman load -i {{ item.path }}"
+  loop: "{{ fex_image_tarballs.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when: fex_missing_images | length > 0
+  changed_when: true
+
+- name: Verify every expected image is present after loading (one server-side pass)
+  ansible.builtin.shell: |
+    missing=
+    for ref in {{ fex_expected_images | map('quote') | join(' ') }}; do
+      podman image exists "$ref" || missing="$missing $ref"
+    done
+    [ -z "$missing" ] || { printf 'still missing:%s\n' "$missing" >&2; exit 1; }
+  changed_when: false
+  when: fex_missing_images | length > 0
+
+- name: Report
+  ansible.builtin.debug:
+    msg: "{{ fex_expected_images | length }} expected images present ({{ fex_missing_images | length }} loaded this run)."

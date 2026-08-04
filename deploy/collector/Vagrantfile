@@ -1,0 +1,62 @@
+# Vagrant collector — a disposable Rocky 9 box that builds the offline install bundle (images + RPMs)
+# for the airgapped targets. The build environment is *code* (this Vagrantfile), so it's reproducible
+# and throwaway. Build on an x86_64 host so the images match the RHEL 9.6 x86_64 targets.
+#
+#   cd deploy/collector
+#   vagrant up                          # provisions the box AND builds the full bundle (collect.sh)
+#     -> the bundle lands in deploy/collector/{images,rpms} on your host (synced folder)
+#   vagrant provision                   # rebuild the full bundle again later
+#   vagrant destroy -f
+#   (or: vagrant up --provider=libvirt / vmware_desktop / ...)
+#
+# Needs internet on the host (pulls base images + RPMs) and ~20 GB free for the box's container
+# storage. The bundle then rides across the gap to the targets.
+
+Vagrant.configure("2") do |config|
+  config.vm.box      = "generic/rocky9"   # multi-provider: virtualbox, libvirt, vmware, parallels, hyperv
+  config.vm.hostname = "fex-collector"
+
+  # vagrant-vbguest 0.32.0 crashes on Ruby 3.2+ (it calls the removed File.exists?) while trying to
+  # rebuild Guest Additions. Skip its auto-update — the box's shipped additions are fine for shared
+  # folders. (Guarded so this Vagrantfile still loads for users without the plugin.)
+  if Vagrant.has_plugin?("vagrant-vbguest")
+    config.vbguest.auto_update = false
+  end
+
+  # Mount the repo ROOT (two levels up) read-write: collect.sh reads the source and writes the
+  # bundle back to the host. Disable the default /vagrant mount (this dir) to avoid confusion.
+  # If VirtualBox shared folders don't mount (Guest-Additions/VBox version gap), switch this to NFS:
+  #   config.vm.network "private_network", type: "dhcp"
+  #   config.vm.synced_folder "../..", "/repo", type: "nfs", nfs_udp: false
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+  config.vm.synced_folder "../..", "/repo"
+
+  # Resources per provider — Vagrant applies only the block for the provider you actually use, so
+  # pick whatever you have installed. Bump memory/cpus to taste.
+  config.vm.provider "virtualbox" do |vb|
+    vb.name   = "fex-collector"
+    vb.memory = 6144
+    vb.cpus   = 4
+  end
+  config.vm.provider "libvirt" do |lv|
+    lv.memory = 6144
+    lv.cpus   = 4
+  end
+  config.vm.provider "vmware_desktop" do |v|
+    v.vmx["memsize"]  = "6144"
+    v.vmx["numvcpus"] = "4"
+  end
+  config.vm.provider "parallels" do |prl|
+    prl.memory = 6144
+    prl.cpus   = 4
+  end
+
+  # 1) Set up the box (podman, createrepo_c, the 9.6 vault repos, docker.io search).
+  config.vm.provision "setup", type: "shell", path: "provision.sh"
+
+  # 2) Build the offline bundle: 11 app images + 6 runtime images + the RPM repo. Runs on the first
+  #    `vagrant up` and on `vagrant provision`. Output -> deploy/collector/{images,rpms} (synced back).
+  #    RPM_REPOS pins the vendored RPMs to Rocky 9.6 (vault) to match the RHEL 9.6 targets.
+  config.vm.provision "collect", type: "shell", privileged: true,
+    inline: 'cd /repo && RPM_REPOS="vault-baseos-9.6,vault-appstream-9.6,epel,epel-cisco-openh264" ./deploy/collector/collect.sh'
+end

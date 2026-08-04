@@ -1,0 +1,8 @@
+# Managed by Ansible (deploy/roles/podman) — do not edit by hand.
+# Offline dnf repo backed by the pre-staged airgap RPMs. gpgcheck off: the packages
+# are vendored out of band, not signed for this repo.
+[{{ fex_airgap_repo_name }}]
+name=FEX airgap packages
+baseurl=file://{{ fex_rpm_repo_dir }}
+enabled=1
+gpgcheck=0

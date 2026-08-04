@@ -1,0 +1,5 @@
+# Where the offline bundle is consumed on each target (podman + images roles read it here).
+fex_install_dir: /opt/fex-install
+
+# The bundle on the control node — produced by the Vagrant collector into deploy/collector/.
+fex_bundle_dir: "{{ playbook_dir }}/../collector"

@@ -1,0 +1,6 @@
+# The heavy artifacts are transported out-of-band (rsync to a VM), NOT committed.
+# Only the tooling (scripts, compose override, README) lives in git.
+images/*.tar.gz
+rpms/*.rpm
+rpms/repodata/
+MANIFEST.txt

@@ -1,0 +1,28 @@
+name: fex
+
+# ── deploy/ EXTERNAL-FRONTEND-NODE stack (fxf003, DMZ) — per-VM split, Phase B ─
+# The DMZ-facing portal. Same image/shape as the internal frontend, its own cert. It proxies back to
+# apihub-nginx (fxa003) and datamover-nginx (fxd) — but fxf003 is app-port-ISOLATED from the internal
+# tier (proven: ping only), so its API calls 502 until a firewall hole to apihub-nginx:8443 is opened.
+# Deploying it now (per decision) so the node is ready the moment that rule lands.
+
+services:
+
+  frontend-external:
+    image: localhost/fex/frontend-external:${FEX_IMAGE_TAG:-airgap}
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      - ./certs/out/frontend-external:/etc/nginx/ssl:ro,z
+    ports:
+      - "${FEX_BIND_ADDR:-127.0.0.1}:${FEX_EXTERNAL_PORT:-9444}:8443"
+    # Same cross-host upstream scheme as the internal frontend — keep the SNI names, map to node IPs.
+    extra_hosts:
+      - "apihub-nginx:${FEX_APIHUB_IP}"
+      - "datamover-nginx:${FEX_DATAMOVER_IP}"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/login.html || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

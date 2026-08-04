@@ -1,0 +1,61 @@
+---
+# Push the offline bundle (deploy/collector/{images,rpms}) to /opt/fex-install on each target so the
+# podman + images roles can consume it. Transport is rsync (ansible.posix.synchronize) over the SSH
+# connection Ansible already uses (the pierig-hpe key via the jump) — only changed files transfer,
+# which matters for the ~1.5 GB bundle on re-runs. The install dir is owned by the connecting user so
+# rsync writes without needing sudo on the target; the podman/images roles run as root and read fine.
+
+- name: Check the bundle exists on the control node
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ fex_bundle_dir }}/images"
+    - "{{ fex_bundle_dir }}/rpms"
+  delegate_to: localhost
+  vars: { ansible_become: false }   # runs on the Mac — never sudo here
+  run_once: true
+  register: fex_bundle_stat
+
+- name: Fail if the bundle hasn't been built
+  ansible.builtin.fail:
+    msg: >-
+      Bundle not found at {{ fex_bundle_dir }}/{images,rpms}. Build it first with the Vagrant
+      collector — see deploy/collector/README.md.
+  when: fex_bundle_stat.results | rejectattr('stat.exists') | list | length > 0
+  run_once: true
+
+- name: Create the install dir tree, owned by the connecting user (so rsync writes without sudo)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    mode: "0755"
+  become: true
+  loop:
+    - "{{ fex_install_dir }}"
+    - "{{ fex_install_dir }}/images"
+    - "{{ fex_install_dir }}/rpms"
+
+- name: Sync the bundle to the target (rsync over the jump; only changed files transfer)
+  ansible.posix.synchronize:
+    src: "{{ item.src }}/"
+    dest: "{{ item.dest }}/"
+    delete: true
+    partial: true                   # keep partially-transferred files so a dropped jump RESUMES, not restarts
+  vars: { ansible_become: false }   # dirs are owned by the connecting user; no remote sudo needed
+  loop:
+    - { src: "{{ fex_bundle_dir }}/images", dest: "{{ fex_install_dir }}/images" }
+    - { src: "{{ fex_bundle_dir }}/rpms", dest: "{{ fex_install_dir }}/rpms" }
+  # The jumphost (hpeext2) control-master occasionally flaps; a fresh rsync ssh then collides on the
+  # SOCKS -D port and fails. Retry so a transient drop self-heals (partial: true means it resumes).
+  register: fex_sync
+  until: fex_sync is succeeded
+  retries: 4
+  delay: 8
+
+- name: Show what's staged
+  ansible.builtin.shell: |
+    echo "images: $(ls {{ fex_install_dir }}/images/*.tar.gz 2>/dev/null | wc -l) tarballs"
+    echo "rpms:   $(ls {{ fex_install_dir }}/rpms/*.rpm 2>/dev/null | wc -l) packages; repodata $([ -f {{ fex_install_dir }}/rpms/repodata/repomd.xml ] && echo present || echo MISSING)"
+  vars: { ansible_become: false }
+  changed_when: false
